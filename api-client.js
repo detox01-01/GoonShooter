@@ -923,11 +923,13 @@
 
       modeDetected = true;
       if (!resp.ok) {
+        // NEVER silently fall back to fake per-browser localStorage if the real backend returned
+        // an error (e.g. 401 Wrong Password, 403 Forbidden, 503 DB_NOT_CONFIGURED)!
         throw new Error(data.error || `Request failed (${resp.status})`);
       }
       return data;
     } catch (err) {
-      // Distinguish HTTP auth/validation errors (e.g. 401 Wrong password) from unreachable backend
+      // Distinguish HTTP / DB configuration errors from truly offline static hosting
       if (modeDetected && err && err.message && !/failed to fetch|networkerror/i.test(err.message)) {
         throw err;
       }

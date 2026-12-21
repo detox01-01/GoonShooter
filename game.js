@@ -61,6 +61,51 @@
   const pdTitle = document.getElementById("pdTitle");
   const pdBody = document.getElementById("pdBody");
   const ammoBadge = document.getElementById("ammoBadge");
+  const playerChipIcon = document.getElementById("playerChipIcon");
+  const themePill = document.getElementById("themePill");
+  const bossPill = document.getElementById("bossPill");
+  const powerCutPill = document.getElementById("powerCutPill");
+  const streakPill = document.getElementById("streakPill");
+  const strikesPill = document.getElementById("strikesPill");
+  const overtakeToast = document.getElementById("overtakeToast");
+  const overtakeToastText = document.getElementById("overtakeToastText");
+  const overtakeToastClose = document.getElementById("overtakeToastClose");
+  const powerDock = document.getElementById("powerDock");
+  const powerBtns = {
+    slow: document.getElementById("powerSlowBtn"),
+    magnet: document.getElementById("powerMagnetBtn"),
+    zap: document.getElementById("powerZapBtn"),
+    flash: document.getElementById("powerFlashBtn"),
+  };
+  const notifBtn = document.getElementById("notifBtn");
+  const notifBadge = document.getElementById("notifBadge");
+  const notifModal = document.getElementById("notifModal");
+  const notifCloseBtn = document.getElementById("notifCloseBtn");
+  const notifList = document.getElementById("notifList");
+  const adminQuickBtn = document.getElementById("adminQuickBtn");
+  const hudMenuBtn = document.getElementById("hudMenuBtn");
+  const hudMenuPopover = document.getElementById("hudMenuPopover");
+  const hudMenuDot = document.getElementById("hudMenuDot");
+  const powerChoiceBar = document.getElementById("powerChoiceBar");
+  const powerChoiceTitle = document.getElementById("powerChoiceTitle");
+  const powerChoiceBtns = document.getElementById("powerChoiceBtns");
+  const rewardBanner = document.getElementById("rewardBanner");
+  const rewardBannerIcon = document.getElementById("rewardBannerIcon");
+  const rewardBannerText = document.getElementById("rewardBannerText");
+  const rewardBannerSub = document.getElementById("rewardBannerSub");
+  const bossHpBar = document.getElementById("bossHpBar");
+  const bossHpName = document.getElementById("bossHpName");
+  const bossHpNums = document.getElementById("bossHpNums");
+  const bossHpFill = document.getElementById("bossHpFill");
+  const playerChipImg = document.getElementById("playerChipImg");
+  const profileAvatarImg = document.getElementById("profileAvatarImg");
+  const profileAvatarFallback = document.getElementById("profileAvatarFallback");
+  const profileAvatarInput = document.getElementById("profileAvatarInput");
+  const profileAvatarPickBtn = document.getElementById("profileAvatarPickBtn");
+  const profileAvatarResetBtn = document.getElementById("profileAvatarResetBtn");
+  const profileDoneVal = document.getElementById("profileDoneVal");
+  const profileLeftVal = document.getElementById("profileLeftVal");
+  const profileLevelsList = document.getElementById("profileLevelsList");
   const profileProgressVal = document.getElementById("profileProgressVal");
   const summaryStats = document.getElementById("summaryStats");
   const statHitsLabel = document.getElementById("statHitsLabel");
@@ -154,6 +199,125 @@
   let currentAttemptId = "";
   let lastEmptyFeedbackMs = 0;
 
+  // Live Top-3 Leaderboard Rank (gives in-game crown/cape/headband/cap; lost immediately when overtaken!)
+  let myLiveRank = null; // 1 | 2 | 3 | null
+  let rankSyncTimer = null;
+  let overtakeToastTimer = null;
+  const SEEN_ANN_KEY = "gs_seen_anns_v1";
+
+  // 30-level mechanics state: combo streak, strikes, boss, superpowers, decoy, storm
+  let hitStreak = 0;
+  let strikesLeft = 0;
+  let strikesMax = 0;
+  let decoyPending = false;
+  let decoyTimer = 0;
+  let decoyFromLeft = true;
+  let lightningAlpha = 0;
+  let nextLightningTimer = 4.5;
+  // Chaya Kada Rooftop random light-off state (only window light remains while off!)
+  let chayaLightsOff = false;
+  let chayaLightTimer = 2.6;
+  let chayaDimLevel = 0; // smooth 0..1 fade for natural flicker transition
+  let chayaFlickerTimer = 0;
+  // Theme-specific challenge states
+  let rgbPulsePhase = 0;
+  let rgbTrail = []; // recent mosquito positions for RGB neon afterimage ghosts (Theme 3)
+  let sleepyTimer = 4.2;
+  let sleepyState = "awake"; // "awake" | "yawn" | "blink"
+  let sleepyClose = 0; // 0 = open, 1 = eyes shut
+  let sleepyHold = 0;
+  let stormGustTimer = 3.2;
+  let stormGustActive = 0; // 0..1 wind surge intensity (Theme 6)
+  let stormGustDir = 1; // +1 right, -1 left
+  // Stackable streak-earned superpower charges (NO cooldowns!)
+  let powerCharges = { slow: 1, magnet: 0, flash: 0, zap: 0 };
+  let armedPowers = { slow: false, magnet: false, flash: false, zap: false };
+  let activeEncounterPowers = { slow: false, magnet: false, flash: false, zap: false };
+  let slowFlybyProgress = 0; // tracks stretched slow-mo flyby cleanly
+  let cachedAnnouncements = [];
+  let pendingChoiceCount = 0;
+  let choiceReason = "streak"; // "streak" | "boss"
+  let rewardPauseTimer = 0;
+  let rewardBannerTimer = null;
+  let zapNextShot = false;
+  let forceNextBoss = false;
+  let foughtBossThisLevel = false;
+
+  // Admin-only cheat toggles (completely blocked for non-admin players!)
+  const adminCheats = {
+    infiniteAmmo: false,
+    infinitePowers: false,
+    godMode: false,
+    slowMo: false,
+    powerCutOverride: false,
+    themeOverride: 0,
+  };
+
+  function getLevelsApi() {
+    return window.GoonLevels || null;
+  }
+
+  function getCurrentBlueprint(lvl = level) {
+    const api = getLevelsApi();
+    if (api && api.getLevelBlueprint) {
+      return api.getLevelBlueprint(lvl, serverConfig.levels, serverConfig.defaultTargetIncrement);
+    }
+    return {
+      level: lvl,
+      target: getTargetForLevel(lvl),
+      halfFlybySec: MAX_HALF_FLYBY_SEC,
+      waveAmp: 16,
+      waveFreq: 3.4,
+      pathStyle: "sine",
+      variants: ["normal"],
+      powerCut: false,
+      fanGust: false,
+      decoyChance: 0,
+      strikes: 0,
+      boss: false,
+      bossName: null,
+      theme: { id: 1, name: "Hostel Night", icon: "🏠", wallTop: "#1f2b3e", wallMid: "#2b384b", wallBot: "#344156", rain: false, lightning: false, neon: false },
+    };
+  }
+
+  function getCurrentTheme() {
+    const api = getLevelsApi();
+    if (api && api.getThemeForLevel) {
+      return api.getThemeForLevel(level, adminCheats.themeOverride);
+    }
+    return getCurrentBlueprint().theme;
+  }
+
+  function isAdminPlayer() {
+    return Boolean(currentPlayer && currentPlayer.role === "admin");
+  }
+
+  function isPowerCutActive() {
+    if (activeEncounterPowers.flash) return false;
+    if (adminCheats.powerCutOverride) return true;
+    return Boolean(getCurrentBlueprint().powerCut);
+  }
+
+  function isSlowMoActive() {
+    return activeEncounterPowers.slow || adminCheats.slowMo;
+  }
+
+  // Dynamic slow-mo speed factor: lower levels get VERY slow; faster higher levels get dramatically slowed too!
+  function getDynamicSlowScale() {
+    if (!isSlowMoActive()) return 1.0;
+    const bpHalf = getCurrentBlueprint().halfFlybySec || MAX_HALF_FLYBY_SEC;
+    const targetHalf = level <= 5 ? 1.85 : level <= 15 ? 1.55 : 1.32;
+    return Math.max(0.22, Math.min(0.42, bpHalf / targetHalf));
+  }
+
+  function getUnlockedPowerIds() {
+    const api = getLevelsApi();
+    if (api && api.getUnlockedPowers) {
+      return api.getUnlockedPowers(level, isAdminPlayer());
+    }
+    return ["slow"];
+  }
+
   // Strict single-mosquito Doppler encounter state machine
   // phase: "idle" | "starting" | "approach" | "flyby"
   let encounter = {
@@ -171,7 +335,7 @@
     phaseOffset: 0,
     speedFactor: 0, // 0..1 instantaneous Doppler zoom intensity
     escaped: false,
-    shotFired: false, // STRICTLY 1 bullet per mosquito!
+    shotsLeft: 2, // STRICTLY 2 bullets per mosquito / swarm boss wave!
   };
 
   // Aim & recoil state
@@ -200,6 +364,11 @@
   let particles = [];
   let flyingTissues = [];
   let floorTissues = [];
+  let fallingBodies = []; // dead normal mosquitoes tumbling onto the open floor (off bed/stickman!)
+  let floorBodies = []; // max 4 dead normal mosquitoes on the floor (auto-fade one by one!)
+  let shelfTrophies = []; // permanent Boss Trophies on the wall shelf above the bed (max 4, never vanish!)
+  let floorBossTrophy = null; // fallen dead boss body on the floor (stays through next level, vanishes on 2nd level after boss!)
+  let lastKillPos = null; // tracks exact spot of final boss kill so the dead boss tumbles realistically from there!
 
   bestEl.textContent = String(best);
 
@@ -341,7 +510,7 @@
     const blanketLeft = bedLeft + bedW * 0.29;
     const pivotX = bedLeft + bedW * 0.54;
     const pivotY = mattressTop - 2 * scale;
-    const bumpLen = (68 + 0) * scale;
+    const bumpLen = 50 * scale;
 
     return {
       scale,
@@ -424,6 +593,10 @@
   // Game actions
   // ---------------------------------------------------------
   function getTargetForLevel(lvl) {
+    const api = getLevelsApi();
+    if (api && api.getLevelBlueprint) {
+      return api.getLevelBlueprint(lvl, serverConfig.levels, serverConfig.defaultTargetIncrement).target;
+    }
     const levels = Array.isArray(serverConfig.levels) ? serverConfig.levels : [];
     if (lvl >= 1 && lvl <= levels.length) {
       const entry = levels[lvl - 1];
@@ -516,20 +689,329 @@
       meterTrack.setAttribute("aria-valuenow", String(levelHits));
     }
     updateAmmoHud();
+    updateStageMetaHud();
+    updatePowersHud();
   }
+
+  function updateStageMetaHud() {
+    const bp = getCurrentBlueprint();
+    const theme = getCurrentTheme();
+    if (themePill && theme) {
+      themePill.textContent = bp.name ? `${theme.icon} ${bp.name}` : `${theme.icon} ${theme.name}`;
+      themePill.title = `${theme.name} • Level ${level}`;
+    }
+    if (bossPill) {
+      bossPill.hidden = !(bp.boss || forceNextBoss);
+      if (!bossPill.hidden) {
+        bossPill.textContent = `👑 ${bp.bossName || `Boss Lv.${level}`}`;
+      }
+    }
+    if (powerCutPill) {
+      const thPill = getCurrentTheme();
+      if (isPowerCutActive()) {
+        powerCutPill.textContent = "⚡ Power Cut";
+        powerCutPill.hidden = false;
+      } else if (thPill?.windowLightFlicker && chayaLightsOff && running && !activeEncounterPowers.flash) {
+        powerCutPill.textContent = "🪟 Window Light";
+        powerCutPill.hidden = false;
+      } else if (thPill?.rgbGlare && running) {
+        powerCutPill.textContent = "🌈 RGB Glare";
+        powerCutPill.hidden = false;
+      } else if (thPill?.sleepyBlink && running && !activeEncounterPowers.flash) {
+        powerCutPill.textContent = sleepyState === "blink" ? "😴 Blinking!" : "🥱 3 AM Eyes";
+        powerCutPill.hidden = false;
+      } else if (thPill?.stormTurbulence && running) {
+        powerCutPill.textContent = stormGustActive > 0.25 ? "🌪️ Wind Surge!" : "🌧️ Storm Gusts";
+        powerCutPill.hidden = false;
+      } else if (thPill?.fanBreeze && running) {
+        powerCutPill.textContent = "💨 Fan Breeze";
+        powerCutPill.hidden = false;
+      } else {
+        powerCutPill.hidden = true;
+      }
+    }
+    if (streakPill) {
+      streakPill.hidden = hitStreak < 3;
+      if (hitStreak >= 3) streakPill.textContent = `🔥 ${hitStreak}× STREAK`;
+    }
+    if (strikesPill) {
+      const activeStrikes = strikesMax > 0 && !adminCheats.godMode;
+      strikesPill.hidden = !activeStrikes;
+      if (activeStrikes) {
+        strikesPill.textContent = "❤️".repeat(Math.max(0, strikesLeft)) + "🖤".repeat(Math.max(0, strikesMax - strikesLeft));
+      }
+    }
+    // Live Top-3 header chip flair & profile avatar thumbnail!
+    if (playerChip && playerChipIcon) {
+      playerChip.classList.remove("rank-1", "rank-2", "rank-3");
+      if (myLiveRank === 1) {
+        playerChip.classList.add("rank-1");
+        playerChipIcon.textContent = "👑";
+      } else if (myLiveRank === 2) {
+        playerChip.classList.add("rank-2");
+        playerChipIcon.textContent = "🥈";
+      } else if (myLiveRank === 3) {
+        playerChip.classList.add("rank-3");
+        playerChipIcon.textContent = "🥉";
+      } else {
+        playerChipIcon.textContent = "👤";
+      }
+      const av = currentPlayer && currentPlayer.avatar ? String(currentPlayer.avatar) : "";
+      if (playerChipImg) {
+        if (av && myLiveRank == null) {
+          playerChipImg.src = av;
+          playerChipImg.hidden = false;
+          playerChipIcon.hidden = true;
+        } else if (av) {
+          playerChipImg.src = av;
+          playerChipImg.hidden = false;
+          playerChipIcon.hidden = false;
+        } else {
+          playerChipImg.hidden = true;
+          playerChipIcon.hidden = false;
+        }
+      }
+    }
+
+    // Static top-center Boss Health Bar (does NOT move with the boss!)
+    if (bossHpBar && bossHpName && bossHpNums && bossHpFill) {
+      const showBossBar = running && Boolean(bp.boss || mosquitoes.some((mq) => mq.variant === "boss"));
+      bossHpBar.hidden = !showBossBar;
+      if (showBossBar) {
+        const remaining = Math.max(0, levelTarget - levelHits);
+        const pctBoss = Math.max(0, Math.min(100, (remaining / Math.max(1, levelTarget)) * 100));
+        bossHpName.textContent = `👑 ${bp.bossName || `Boss Lv.${level}`}`;
+        bossHpNums.textContent = `${remaining} / ${levelTarget}`;
+        bossHpFill.style.width = `${pctBoss}%`;
+      }
+    }
+  }
+
+  function updatePowersHud() {
+    if (!powerDock) return;
+    const powers = getLevelsApi()?.POWERS;
+    if (!powers) {
+      powerDock.hidden = true;
+      return;
+    }
+    const unlockedIds = getUnlockedPowerIds();
+    const infP = isAdminPlayer() && adminCheats.infinitePowers;
+    let anyShown = false;
+    for (const [id, def] of Object.entries(powers)) {
+      const btn = powerBtns[id];
+      if (!btn) continue;
+      const unlocked = unlockedIds.includes(id);
+      btn.classList.toggle("locked", !unlocked);
+      if (!unlocked) continue;
+      anyShown = true;
+      const count = infP ? 99 : Math.max(0, Number(powerCharges[id]) || 0);
+      const isArmed = Boolean(armedPowers[id]);
+      const isActive = Boolean(activeEncounterPowers[id]) || (id === "zap" && zapNextShot);
+      btn.classList.toggle("armed", isArmed && !isActive);
+      btn.classList.toggle("active", isActive);
+      btn.classList.toggle("cooldown", false);
+      btn.classList.toggle("empty-charge", count <= 0 && !isArmed && !isActive);
+      btn.disabled = !running || (count <= 0 && !isArmed && !isActive);
+      const cdEl = btn.querySelector(".power-cd");
+      if (cdEl) {
+        if (isActive) cdEl.textContent = "ON";
+        else if (isArmed) cdEl.textContent = "WAIT";
+        else if (infP) cdEl.textContent = "∞";
+        else cdEl.textContent = `×${count}`;
+      }
+    }
+    powerDock.hidden = !anyShown || !running;
+    if (adminQuickBtn) adminQuickBtn.hidden = !isAdminPlayer();
+  }
+
+  function activatePowerOnLiveMosquito(id) {
+    const def = getLevelsApi()?.POWERS?.[id];
+    if (!def) return;
+    activeEncounterPowers[id] = true;
+    if (id === "zap") {
+      zapNextShot = true;
+      showPlayerNotice(`⚡ ${def.name} ON — wide zap ready!`, 1800);
+    } else if (id === "slow") {
+      showPlayerNotice(`🌀 ${def.name} ON — ultra slow-mo!`, 1800);
+    } else if (id === "magnet") {
+      showPlayerNotice(`🧲 ${def.name} LOCKED — bullet follows target!`, 1800);
+    } else if (id === "flash") {
+      showPlayerNotice(`💡 ${def.name} ON — lights restored!`, 1800);
+    }
+    updatePowersHud();
+    updateStageMetaHud();
+  }
+
+  function consumeArmedPowersForFlyby() {
+    for (const id of Object.keys(armedPowers)) {
+      if (armedPowers[id]) {
+        armedPowers[id] = false;
+        activatePowerOnLiveMosquito(id);
+      }
+    }
+  }
+
+  function triggerPower(id) {
+    if (!running) return;
+    const def = getLevelsApi()?.POWERS?.[id];
+    if (!def) return;
+    if (!getUnlockedPowerIds().includes(id)) return;
+    const infP = isAdminPlayer() && adminCheats.infinitePowers;
+
+    // Allow toggling OFF while armed (refunds the charge cleanly!)
+    if (armedPowers[id]) {
+      armedPowers[id] = false;
+      if (!infP) powerCharges[id] = (Number(powerCharges[id]) || 0) + 1;
+      showPlayerNotice(`${def.icon} ${def.name} disarmed (charge saved).`, 1600);
+      updatePowersHud();
+      return;
+    }
+
+    if (activeEncounterPowers[id]) return;
+    if (!infP && (Number(powerCharges[id]) || 0) <= 0) {
+      showPlayerNotice(`Hit 2 in a row to earn ${def.icon} ${def.label}!`, 1800);
+      return;
+    }
+
+    if (!infP) powerCharges[id] = Math.max(0, (Number(powerCharges[id]) || 0) - 1);
+
+    // CRITICAL: Only ACTIVATE when a mosquito is actually on screen! Otherwise ARM it patiently!
+    if (encounter.phase === "flyby" && mosquitoes.length > 0) {
+      activatePowerOnLiveMosquito(id);
+    } else {
+      armedPowers[id] = true;
+      showPlayerNotice(`${def.icon} ${def.label} ARMED — activates when mosquito appears!`, 2000);
+    }
+    updatePowersHud();
+    updateStageMetaHud();
+  }
+
+  function showRewardBanner(icon, title, subtitle, isHeart = false, durationMs = 1150) {
+    if (!rewardBanner) return;
+    if (rewardBannerIcon) rewardBannerIcon.textContent = icon;
+    if (rewardBannerText) rewardBannerText.textContent = title;
+    if (rewardBannerSub) rewardBannerSub.textContent = subtitle || "";
+    rewardBanner.classList.toggle("heart-theme", Boolean(isHeart));
+    rewardBanner.hidden = false;
+    // Brief celebratory freeze so players feel the hype & see the animation clearly!
+    rewardPauseTimer = Math.max(rewardPauseTimer, durationMs / 1000);
+    clearTimeout(rewardBannerTimer);
+    rewardBannerTimer = setTimeout(() => {
+      if (rewardBanner) rewardBanner.hidden = true;
+    }, durationMs);
+  }
+
+  function burstCelebrationParticles(cx, cy, colorList = ["#ffd338", "#fde047", "#fb923c", "#ffffff"]) {
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2 + (Math.random() - 0.5) * 0.2;
+      const spd = 110 + Math.random() * 220;
+      particles.push({
+        x: cx,
+        y: cy,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 40,
+        life: 0.6 + Math.random() * 0.45,
+        maxLife: 1.05,
+        size: 4 + Math.random() * 5,
+        color: colorList[i % colorList.length],
+      });
+    }
+  }
+
+  function grantStreakPowerReward() {
+    const unlocked = getUnlockedPowerIds();
+    const powers = getLevelsApi()?.POWERS || {};
+    if (unlocked.length <= 1) {
+      // Theme 1 (only Coil unlocked): automatically grant +1 Coil (stackable!) with brief freeze animation
+      powerCharges.slow = (Number(powerCharges.slow) || 0) + 1;
+      showRewardBanner("🌀", `${hitStreak}-HIT STREAK!`, `+1 Coil Earned (now ×${powerCharges.slow})`, false, 1150);
+      burstCelebrationParticles(width * 0.5, height * 0.42);
+      updatePowersHud();
+      return;
+    }
+    // 2+ powers unlocked: pause encounter cleanly until player picks their reward!
+    choiceReason = "streak";
+    pendingChoiceCount += 1;
+    rewardPauseTimer = 0.85;
+    showRewardBanner("🔥", `${hitStreak}-HIT STREAK!`, "Choose +1 Superpower!", false, 950);
+    burstCelebrationParticles(width * 0.5, height * 0.42);
+    renderPowerChoicePicker();
+  }
+
+  function renderPowerChoicePicker() {
+    if (!powerChoiceBar || !powerChoiceBtns) return;
+    if (pendingChoiceCount <= 0) {
+      powerChoiceBar.hidden = true;
+      return;
+    }
+    const powers = getLevelsApi()?.POWERS || {};
+    const unlocked = getUnlockedPowerIds();
+    if (powerChoiceTitle) {
+      if (choiceReason === "boss") {
+        powerChoiceTitle.textContent = `👑 Boss Prep! Pick ${pendingChoiceCount} Power${pendingChoiceCount === 1 ? "" : "s"}:`;
+      } else {
+        powerChoiceTitle.textContent =
+          pendingChoiceCount > 1
+            ? `🔥 Streak Reward! Pick +1 Power (${pendingChoiceCount} left):`
+            : `🔥 2-Hit Streak! Pick +1 Power:`;
+      }
+    }
+    powerChoiceBtns.innerHTML = "";
+    unlocked.forEach((id) => {
+      const def = powers[id];
+      if (!def) return;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "power-choice-btn";
+      b.textContent = `${def.icon} ${def.label} (×${Number(powerCharges[id]) || 0})`;
+      b.title = def.shortDesc || def.name;
+      b.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        powerCharges[id] = (Number(powerCharges[id]) || 0) + 1;
+        pendingChoiceCount = Math.max(0, pendingChoiceCount - 1);
+        showPlayerNotice(`+1 ${def.icon} ${def.name} (now ×${powerCharges[id]})!`, 1800);
+        if (pendingChoiceCount === 0) {
+          spawnTimer = Math.max(0.45, spawnTimer);
+        }
+        renderPowerChoicePicker();
+        updatePowersHud();
+      });
+      powerChoiceBtns.appendChild(b);
+    });
+    powerChoiceBar.hidden = false;
+  }
+
+  Object.entries(powerBtns).forEach(([id, btn]) => {
+    btn?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      triggerPower(id);
+    });
+  });
 
   function newAttemptId() {
     return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   }
 
   function isShotReady() {
-    return running && encounter.phase === "flyby" && mosquitoes.length > 0 && !encounter.shotFired;
+    if (adminCheats.infiniteAmmo && running && encounter.phase === "flyby" && mosquitoes.length > 0) {
+      return true;
+    }
+    return running && encounter.phase === "flyby" && mosquitoes.length > 0 && encounter.shotsLeft > 0;
   }
 
   function updateAmmoHud() {
     if (!ammoBadge) return;
+    if (adminCheats.infiniteAmmo && isAdminPlayer()) {
+      ammoBadge.textContent = "∞ AMMO";
+      ammoBadge.classList.add("ready");
+      ammoBadge.classList.remove("empty");
+      return;
+    }
     const ready = isShotReady();
-    ammoBadge.textContent = ready ? "● 1/1" : "○ 0/1";
+    const left = Math.max(0, Math.min(2, Number(encounter.shotsLeft) || 0));
+    const showDots = running && encounter.phase === "flyby" && mosquitoes.length > 0;
+    const shown = showDots ? left : 0;
+    ammoBadge.textContent = `${"●".repeat(shown)}${"○".repeat(2 - shown)} ${shown}/2`;
     ammoBadge.classList.toggle("ready", ready);
     ammoBadge.classList.toggle("empty", !ready);
   }
@@ -549,7 +1031,9 @@
     encounter.audioLevel = 0;
     encounter.speedFactor = 0;
     encounter.escaped = false;
-    encounter.shotFired = false;
+    encounter.shotsLeft = 2;
+    activeEncounterPowers = { slow: false, magnet: false, flash: false, zap: false };
+    slowFlybyProgress = 0;
     startingWatchdog = 0;
     updateAmmoHud();
   }
@@ -681,6 +1165,39 @@
     nextMissTrigger = Math.random() < 0.5 ? 2 : 3;
     isFirstBuzzInRun = true; // ALWAYS play buzz1.mp3 first when starting a game or level!
     levelCompleted = false;
+    hitStreak = 0;
+    decoyPending = false;
+    decoyTimer = 0;
+    zapNextShot = false;
+    activeEncounterPowers = { slow: false, magnet: false, flash: false, zap: false };
+    slowFlybyProgress = 0;
+    forceNextBoss = false;
+    foughtBossThisLevel = false;
+    // Reset Chaya Kada Rooftop & all theme challenge timers cleanly at level start
+    chayaLightsOff = false;
+    chayaDimLevel = 0;
+    chayaFlickerTimer = 0;
+    chayaLightTimer = 2.4 + Math.random() * 2.2;
+    rgbTrail = [];
+    sleepyTimer = 3.8 + Math.random() * 2.0;
+    sleepyState = "awake";
+    sleepyClose = 0;
+    sleepyHold = 0;
+    stormGustTimer = 2.6 + Math.random() * 2.0;
+    stormGustActive = 0;
+
+    const bp = getCurrentBlueprint(level);
+    strikesMax = bp.strikes || 0;
+    strikesLeft = strikesMax;
+    if (bp.unlockThemeBanner && !resumeState) {
+      if (level === 6) {
+        if (powerCharges.magnet < 1) powerCharges.magnet = 1;
+        if (powerCharges.flash < 1) powerCharges.flash = 1;
+      } else if (level === 11) {
+        if (powerCharges.zap < 1) powerCharges.zap = 1;
+      }
+      showPlayerNotice(`✨ ${bp.unlockThemeBanner}`, 4200);
+    }
 
     running = true;
     mosquitoes = [];
@@ -697,6 +1214,23 @@
     resetEncounter();
     spawnTimer = 0.45;
     lastTimestamp = 0;
+
+    // Boss Trophy vanish scheduling: stays on floor through the very next level,
+    // and vanishes at a random time shortly after starting the 2nd level after the boss!
+    if (floorBossTrophy && floorBossTrophy.clearedNextLevel && level >= floorBossTrophy.bossLevel + 2 && floorBossTrophy.vanishTimer < 0) {
+      floorBossTrophy.vanishTimer = 1.6 + Math.random() * 2.8;
+    }
+
+    // High-level Boss Pre-Fight Draft: let player choose 3 superpowers before the boss starts!
+    if (bp.boss && level >= 15 && !resumeState) {
+      choiceReason = "boss";
+      pendingChoiceCount = 3;
+      showRewardBanner("👑", `${bp.bossName || "BOSS"}!`, "Pick 3 Powers before battle!", false, 1300);
+      renderPowerChoicePicker();
+    } else {
+      pendingChoiceCount = 0;
+      if (powerChoiceBar) powerChoiceBar.hidden = true;
+    }
 
     overlay.classList.add("hidden");
     summaryStats.hidden = true;
@@ -840,6 +1374,57 @@
     overlayStartBtn.dataset.mode = "replay";
     overlay.classList.remove("hidden");
 
+    const bpDone = getCurrentBlueprint(level);
+    if (bpDone.boss || foughtBossThisLevel) {
+      const mBoss = getSceneMetrics();
+      const bDef = bpDone.bossDef || getLevelsApi()?.BOSS_DEFS?.[30] || { kind: "bat_king", name: bpDone.bossName || "Boss" };
+      const bKind = bDef.kind || "bat_king";
+      const bName = bDef.name || bpDone.bossName || "Boss";
+
+      // 1) Add a PERMANENT detailed Trophy to the wall shelf above the character (max 4; never vanishes!)
+      shelfTrophies.push({
+        bossKind: bKind,
+        bossName: bName,
+        level,
+        seed: Math.floor(Math.random() * 999),
+      });
+      if (shelfTrophies.length > 4) {
+        shelfTrophies.shift();
+      }
+
+      // 2) Tumble the dead Boss body down onto the open floor beside the bed (never covering stickman!)
+      const sideRight = mBoss.bedRight + 38 * mBoss.scale < width - 34;
+      const landX = sideRight ? Math.min(width - 44, mBoss.bedRight + 50 * mBoss.scale) : Math.max(44, mBoss.bedLeft - 50 * mBoss.scale);
+      const startX = lastKillPos ? lastKillPos.x : landX;
+      const startY = lastKillPos ? lastKillPos.y : Math.max(90, mBoss.floorY - 180 * mBoss.scale);
+      const landY = mBoss.floorY - 12 * mBoss.scale;
+      const fallT = 0.65;
+      floorBossTrophy = {
+        bossKind: bKind,
+        bossName: bName,
+        bossLevel: level,
+        x: startX,
+        y: startY,
+        vx: (landX - startX) / fallT,
+        vy: -95 * mBoss.scale,
+        grav: 740 * Math.max(0.85, mBoss.scale),
+        landX,
+        landY,
+        falling: true,
+        r: 32 * Math.max(0.85, mBoss.scale),
+        rot: 0,
+        vRot: (sideRight ? 1 : -1) * 3.8,
+        seed: Math.floor(Math.random() * 999),
+        clearedNextLevel: false,
+        vanishTimer: -1,
+        vanishing: false,
+        vanishProgress: 0,
+      };
+      lastKillPos = null;
+    } else if (floorBossTrophy && level === floorBossTrophy.bossLevel + 1) {
+      floorBossTrophy.clearedNextLevel = true;
+    }
+
     // Save progress immediately pointing at the NEXT level so leaving & returning resumes here!
     persistProgress(
       {
@@ -855,6 +1440,8 @@
       true
     );
     updateHud();
+    // Refresh live rank & broadcast any overtake announcement to everyone!
+    setTimeout(() => syncRankAndAnnouncements(), 350);
   }
 
   function stopGame() {
@@ -917,10 +1504,11 @@
     updateHud();
   }
 
-  function recordMiss() {
+  function recordMiss(attemptedShot = true) {
     mosquitoesMissed += 1;
     levelMissed += 1;
     consecutiveMisses += 1;
+    hitStreak = 0;
     headExpression = "shock";
     expressionTimer = 0.75;
 
@@ -934,7 +1522,46 @@
     } else {
       sound.playMissEscape();
     }
+
+    // Fair Heart Rule: ONLY remove a heart if the player actually attempted to shoot and missed!
+    if (strikesMax > 0 && attemptedShot && !adminCheats.godMode) {
+      strikesLeft = Math.max(0, strikesLeft - 1);
+      if (strikesLeft <= 0) {
+        updateStageMetaHud();
+        triggerDengueFail();
+        return;
+      }
+    } else if (strikesMax > 0 && !attemptedShot && !adminCheats.godMode) {
+      showPlayerNotice("No shot fired — heart saved!", 1400);
+    }
+    updateStageMetaHud();
     persistProgress({ level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress: true, attemptId: currentAttemptId }, false);
+  }
+
+  function triggerDengueFail() {
+    running = false;
+    levelCompleted = false;
+    sound.stopMosquitoTaunt();
+    resetEncounter();
+    mosquitoes = [];
+    projectiles = [];
+    const acc = levelShots > 0 ? Math.round((levelHits / levelShots) * 100) : 0;
+    overlayTitle.textContent = "🦟 Dengue Warning!";
+    overlaySubtitle.textContent = `Out of strikes on Level ${level} (${levelHits}/${levelTarget}). Shake it off and retry!`;
+    starRow.hidden = true;
+    nextLevelBtn.hidden = true;
+    if (continueBtn) continueBtn.hidden = true;
+    statHitsLabel.textContent = "Hits";
+    statHits.textContent = `${levelHits}/${levelTarget}`;
+    statShots.textContent = String(levelShots);
+    statMissed.textContent = String(levelMissed);
+    statAccuracy.textContent = `${acc}%`;
+    summaryStats.hidden = false;
+    overlayStartBtn.hidden = false;
+    overlayStartBtn.textContent = `Retry Level ${level}`;
+    overlayStartBtn.dataset.mode = "replay";
+    overlay.classList.remove("hidden");
+    updateHud();
   }
 
   function dopplerEase(u) {
@@ -960,16 +1587,26 @@
     const maxY = Math.max(minY + 60, m.mattressTop - 110 * m.scale);
     const baseY = minY + Math.random() * (maxY - minY);
 
+    const bp = getCurrentBlueprint();
     encounter.phase = "starting";
     encounter.fromLeft = fromLeft;
     encounter.baseY = baseY;
-    encounter.waveAmp = (10 + Math.random() * 18) * m.scale;
-    encounter.waveFreq = 3.2 + Math.random() * 2.0;
+    encounter.waveAmp = (bp.waveAmp || 14) * m.scale;
+    encounter.waveFreq = bp.waveFreq || 3.2;
+    encounter.pathStyle = bp.pathStyle || "sine";
+    encounter.diveDelta = encounter.pathStyle === "dive" ? (Math.random() < 0.5 ? 1 : -1) * Math.min(85, height * 0.14) : 0;
+    encounter.fanGust = bp.fanGust ? (Math.random() < 0.5 ? -1 : 1) * (16 + Math.random() * 14) * m.scale : 0;
     encounter.phaseOffset = Math.random() * Math.PI * 2;
     encounter.audioTime = 0;
     encounter.audioLevel = 0;
     encounter.speedFactor = 0;
     encounter.escaped = false;
+
+    // Optional faint Decoy Ghost Buzz on higher levels (rewards listening!)
+    if (bp.decoyChance > 0 && !decoyPending && Math.random() < bp.decoyChance) {
+      decoyFromLeft = !fromLeft;
+      decoyTimer = 0.75;
+    }
 
     headExpression = "annoyed";
     expressionTimer = 0;
@@ -1016,7 +1653,8 @@
     const peakTime = Math.max(0.25, Math.min(duration - 0.12, rawPeak - leadSec));
     // Flyby window centered on the exact audio spike (audio plays BEFORE mosquito appears!)
     const maxAllowedHalf = Math.min(peakTime * 0.78, (duration - peakTime) * 0.92);
-    const halfFlyby = Math.max(0.28, Math.min(MAX_HALF_FLYBY_SEC, duration * 0.28, maxAllowedHalf));
+    const bpHalf = (getCurrentBlueprint().halfFlybySec || MAX_HALF_FLYBY_SEC) * (isSlowMoActive() ? 1.55 : 1.0);
+    const halfFlyby = Math.max(0.28, Math.min(bpHalf, duration * 0.34, maxAllowedHalf));
 
     encounter.duration = duration;
     encounter.peakTime = peakTime;
@@ -1025,25 +1663,92 @@
     encounter.phase = "approach";
   }
 
+  function pickMosquitoVariant(bp) {
+    if (bp.boss || forceNextBoss) return "boss";
+    const pool = Array.isArray(bp.variants) && bp.variants.length ? bp.variants : ["normal"];
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
   function spawnFlybyMosquito() {
     const m = getSceneMetrics();
-    const r = Math.max(22, 24 * m.scale);
+    const bp = getCurrentBlueprint();
+    const variant = pickMosquitoVariant(bp);
+    const isBoss = variant === "boss";
+    if (isBoss) foughtBossThisLevel = true;
+    forceNextBoss = false;
+
+    // Activate any ARMED superpowers the EXACT instant the enemy appears!
+    activeEncounterPowers = { slow: false, magnet: false, flash: false, zap: false };
+    slowFlybyProgress = 0;
+    consumeArmedPowersForFlyby();
+
+    const bossDef = isBoss ? (bp.bossDef || getLevelsApi()?.BOSS_DEFS?.[30] || { name: bp.bossName || "Boss", kind: "bat_king", count: 1, taunts: ["BOW DOWN!"] }) : null;
+    const bossKind = bossDef ? bossDef.kind : null;
     const fromLeft = encounter.fromLeft;
-    encounter.shotFired = false; // Reload fresh single bullet for this mosquito!
-    mosquitoes = [
-      {
-        id: Math.random(),
-        x: fromLeft ? -48 : width + 48,
-        y: encounter.baseY,
-        baseY: encounter.baseY,
-        dir: fromLeft ? 1 : -1,
-        r,
-        wingPhase: Math.random() * 10,
-        tauntText: TAUNTS[Math.floor(Math.random() * TAUNTS.length)],
-        seed: Math.floor(Math.random() * 1000),
-      },
-    ];
+    encounter.shotsLeft = 2; // Reload fresh 2 bullets for this mosquito / swarm boss wave!
+
+    if (isBoss && bossKind === "swarm") {
+      // Group / Swarm boss! Multiple mini-enemies flying together in tight formation
+      const cnt = Math.min(bossDef.count || 3, Math.max(1, levelTarget - levelHits));
+      mosquitoes = [];
+      for (let idx = 0; idx < cnt; idx++) {
+        const yOff = (idx - (cnt - 1) / 2) * 44 * m.scale;
+        const xOff = (idx - (cnt - 1) / 2) * -32 * (fromLeft ? 1 : -1) * m.scale;
+        mosquitoes.push({
+          id: Math.random(),
+          variant: "boss",
+          bossKind: "swarm",
+          isLeader: idx === 0,
+          offsetX: xOff,
+          offsetY: yOff,
+          hp: 1,
+          maxHp: Math.max(levelTarget, cnt),
+          scoreVal: 2,
+          bossName: bossDef.name,
+          x: (fromLeft ? -48 : width + 48) + xOff,
+          y: Math.max(66, Math.min(height * 0.58, encounter.baseY + yOff)),
+          baseY: encounter.baseY,
+          dir: fromLeft ? 1 : -1,
+          r: Math.max(20, 22 * m.scale),
+          wingPhase: Math.random() * 10,
+          tauntText: idx === 0 ? bossDef.taunts[Math.floor(Math.random() * bossDef.taunts.length)] : "BZZ!",
+          seed: Math.floor(Math.random() * 1000) + idx * 17,
+        });
+      }
+    } else {
+      const baseR = isBoss ? (bossKind === "bat" || bossKind === "bat_king" ? 38 : 42) : variant === "fat" ? 31 : variant === "sprinter" ? 17 : 24;
+      const r = Math.max(isBoss ? 34 : 16, baseR * m.scale);
+      const hp = isBoss ? Math.max(1, levelTarget - levelHits) : variant === "fat" ? 2 : 1;
+      const scoreVal = isBoss ? 2 : variant === "sprinter" ? 2 : variant === "fat" ? 2 : 1;
+      mosquitoes = [
+        {
+          id: Math.random(),
+          variant,
+          bossKind,
+          hp,
+          maxHp: isBoss ? Math.max(levelTarget, hp) : hp,
+          scoreVal,
+          bossName: bossDef ? bossDef.name : null,
+          x: fromLeft ? -48 : width + 48,
+          y: encounter.baseY,
+          baseY: encounter.baseY,
+          dir: fromLeft ? 1 : -1,
+          r,
+          wingPhase: Math.random() * 10,
+          tauntText: bossDef
+            ? bossDef.taunts[Math.floor(Math.random() * bossDef.taunts.length)]
+            : variant === "fat"
+            ? "THADIYAN!"
+            : variant === "sprinter"
+            ? "ZOOOM!"
+            : TAUNTS[Math.floor(Math.random() * TAUNTS.length)],
+          seed: Math.floor(Math.random() * 1000),
+        },
+      ];
+    }
     updateAmmoHud();
+    updateStageMetaHud();
+    updatePowersHud();
   }
 
   function fireShot(targetX, targetY) {
@@ -1067,7 +1772,7 @@
         popups.push({
           x: tipEmpty.x + Math.cos(aimAngle) * 18 * mEmpty.scale,
           y: tipEmpty.y + Math.sin(aimAngle) * 18 * mEmpty.scale - 10,
-          text: encounter.shotFired ? "1 SHOT ONLY!" : "WAIT FOR BUZZ!",
+          text: encounter.shotsLeft <= 0 ? "NO BULLETS!" : "WAIT FOR BUZZ!",
           color: "#ff6e78",
           life: 0.45,
           maxLife: 0.45,
@@ -1078,14 +1783,24 @@
       return;
     }
 
-    encounter.shotFired = true;
+    if (!adminCheats.infiniteAmmo) {
+      encounter.shotsLeft = Math.max(0, (Number(encounter.shotsLeft) || 0) - 1);
+    }
+    const isZap = zapNextShot || activeEncounterPowers.zap;
+    const isHoming = Boolean(activeEncounterPowers.magnet);
+    zapNextShot = false;
     updateAmmoHud();
+    updatePowersHud();
 
     const m = getSceneMetrics();
     const tip = getBumpTip(m);
-    // Boost projectile speed on wider desktop screens so long shots feel snappy & fair
+    const bp = getCurrentBlueprint();
+    // Dynamic bullet speed scaling: matches faster mosquitoes on higher levels + extra boost in Power Cut darkness!
     const desktopBoost = width >= 760 ? Math.min(1.68, 1 + (width - 600) / 880) : 1.0;
-    const speed = 980 * Math.max(0.85, m.scale) * desktopBoost;
+    const levelSpeedScale = Math.max(1.0, Math.min(1.65, 0.72 / Math.max(0.39, bp.halfFlybySec || MAX_HALF_FLYBY_SEC)));
+    const darkBoost = isPowerCutActive() ? 1.15 : 1.0;
+    const homingBoost = isHoming ? 1.25 : 1.0;
+    const speed = 980 * Math.max(0.85, m.scale) * desktopBoost * levelSpeedScale * darkBoost * homingBoost;
 
     projectiles.push({
       x: tip.x,
@@ -1094,8 +1809,11 @@
       prevY: tip.y,
       vx: Math.cos(aimAngle) * speed,
       vy: Math.sin(aimAngle) * speed,
-      r: 7.5 * m.scale,
-      life: 1.6,
+      speed,
+      r: (isZap ? 26 : 7.5) * m.scale,
+      isZap,
+      homing: isHoming,
+      life: 1.8,
       seed: Math.floor(Math.random() * 500),
     });
 
@@ -1157,7 +1875,10 @@
   }
 
   function handleHit(mq) {
-    score += 1;
+    hitStreak += 1;
+    const streakBonus = hitStreak >= 3 ? 1 : 0;
+    const pts = (mq.scoreVal || 1) + streakBonus;
+    score += pts;
     levelHits += 1;
     consecutiveMisses = 0; // Hit breaks any continuous miss streak!
     if (score > best) {
@@ -1174,9 +1895,13 @@
     headExpression = "smug";
     expressionTimer = 0.95;
 
-    // Immediately stop the mosquito buzz audio
-    sound.stopMosquitoTaunt();
-    resetEncounter();
+    // If more enemies remain in a Swarm Boss wave, keep them flying (2 bullets TOTAL for the whole swarm!)
+    if (mosquitoes.length === 0) {
+      sound.stopMosquitoTaunt();
+      resetEncounter();
+    } else {
+      updateAmmoHud();
+    }
     sound.playHit();
 
     splats.push({
@@ -1199,12 +1924,12 @@
     popups.push({
       x: mq.x,
       y: mq.y - 18,
-      text: "+1!",
-      color: "#d93b48",
+      text: hitStreak >= 3 ? `+${pts} 🔥${hitStreak}×` : pts > 1 ? `+${pts}!` : "+1!",
+      color: hitStreak >= 3 ? "#f97316" : "#d93b48",
       life: 0.85,
       maxLife: 0.85,
       vy: -56,
-      scale: 1.25,
+      scale: hitStreak >= 3 ? 1.38 : 1.25,
     });
 
     // Flying glossy white liquid splash droplets bursting off the mosquito
@@ -1225,8 +1950,46 @@
       });
     }
 
-    // Drop a big, realistic crumpled tissue paper ball right below the stickman's hand!
+    // Drop a fallen normal mosquito onto the OPEN FLOOR beside the bed (never on stickman/bed!)
     const m = getSceneMetrics();
+    lastKillPos = { x: mq.x, y: mq.y };
+    if (mq.variant !== "boss") {
+      // Compute exact fall duration so the dead mosquito ALWAYS lands visibly on the open floor beside the bed!
+      const onBed = mq.x >= m.bedLeft - 24 && mq.x <= m.bedRight + 24;
+      const goRight = mq.x >= (m.bedLeft + m.bedRight) * 0.5;
+      const rightOpen = width - m.bedRight;
+      const leftOpen = m.bedLeft;
+      let targetX;
+      if (!onBed) {
+        targetX = Math.max(30, Math.min(width - 30, mq.x));
+      } else if ((goRight && rightOpen > 56) || leftOpen <= 56) {
+        targetX = Math.min(width - 30, m.bedRight + 24 + Math.random() * Math.max(16, rightOpen - 60));
+      } else {
+        targetX = Math.max(30, m.bedLeft - 24 - Math.random() * Math.max(16, leftOpen - 60));
+      }
+      const landBY = m.floorY - 11 * Math.max(0.85, m.scale);
+      const dyFall = Math.max(60, landBY - mq.y);
+      const gBody = 860 * Math.max(0.85, m.scale);
+      const vyStart = -90 * m.scale;
+      // Solve exact flight time from y0 + vy*t + 0.5*g*t^2 = landBY so vx hits targetX accurately!
+      const fallTime = Math.max(0.35, (-vyStart + Math.sqrt(vyStart * vyStart + 2 * gBody * dyFall)) / gBody);
+      fallingBodies.push({
+        x: mq.x,
+        y: mq.y,
+        vx: (targetX - mq.x) / fallTime,
+        vy: vyStart,
+        grav: gBody,
+        landY: landBY,
+        dir: mq.dir || 1,
+        r: Math.max(18, mq.r * 0.92),
+        rot: 0,
+        vRot: (Math.random() < 0.5 ? -1 : 1) * (5 + Math.random() * 4),
+        variant: mq.variant || "normal",
+        seed: mq.seed,
+      });
+    }
+
+    // Drop a big, realistic crumpled tissue paper ball right below the stickman's hand!
     const tip = getBumpTip(m);
     const gripDist = tip.len * 0.48;
     const startX = m.pivotX + Math.cos(aimAngle) * gripDist;
@@ -1256,6 +2019,22 @@
 
     updateHud();
     triggerMeterBump();
+
+    // Every 3-hit streak earns +1 Heart (up to max 6 on strike levels)!
+    if (strikesMax > 0 && hitStreak > 0 && hitStreak % 3 === 0 && levelHits < levelTarget) {
+      const maxCap = Math.max(strikesMax, 6);
+      if (strikesLeft < maxCap) {
+        strikesLeft += 1;
+        showRewardBanner("❤️", `${hitStreak}-HIT STREAK!`, "+1 Heart Recovered!", true, 1150);
+        burstCelebrationParticles(width * 0.5, height * 0.42, ["#fb7185", "#fda4af", "#ffd338", "#ffffff"]);
+        updateStageMetaHud();
+      }
+    }
+
+    // Every 2-hit streak earns +1 stackable superpower (auto-grants Coil in Theme 1, player chooses in Theme 2+!)
+    if (hitStreak > 0 && hitStreak % 2 === 0 && levelHits < levelTarget) {
+      grantStreakPowerReward();
+    }
 
     if (levelHits >= levelTarget) {
       completeLevel();
@@ -1314,12 +2093,153 @@
       }
     }
 
+    // Tick decoy cue & update powers HUD
     if (running) {
-      // STRICTLY ONE mosquito encounter at a time
+      // Decoy Ghost Buzz cue
+      if (decoyTimer > 0) {
+        decoyTimer -= dt;
+        if (decoyTimer <= 0) {
+          const ex = decoyFromLeft ? 28 : width - 28;
+          popups.push({
+            x: ex,
+            y: Math.max(95, height * 0.25),
+            text: "bzz?!",
+            color: "rgba(180, 210, 255, 0.72)",
+            life: 0.55,
+            maxLife: 0.55,
+            vy: -18,
+            scale: 0.85,
+          });
+        }
+      }
+    }
+
+    // Monsoon lightning timer
+    const themeNow = getCurrentTheme();
+    if (themeNow && themeNow.lightning) {
+      nextLightningTimer -= dt;
+      if (nextLightningTimer <= 0) {
+        lightningAlpha = 0.42;
+        nextLightningTimer = 4.2 + Math.random() * 5.8;
+      }
+    }
+    if (lightningAlpha > 0) lightningAlpha = Math.max(0, lightningAlpha - dt * 1.6);
+
+    // Chaya Kada Rooftop (Theme 4): randomly turn room lights OFF so only window light illuminates the room!
+    if (themeNow && themeNow.windowLightFlicker && running && !isPowerCutActive() && !activeEncounterPowers.flash) {
+      chayaLightTimer -= dt;
+      if (chayaLightTimer <= 0) {
+        chayaLightsOff = !chayaLightsOff;
+        chayaFlickerTimer = 0.28; // quick realistic switch/bulb flicker
+        chayaLightTimer = chayaLightsOff
+          ? 2.4 + Math.random() * 2.2 // dark with window light only for ~2.4–4.6s
+          : 2.8 + Math.random() * 2.6; // lights back on for ~2.8–5.4s
+        updateStageMetaHud();
+      }
+      if (chayaFlickerTimer > 0) {
+        chayaFlickerTimer = Math.max(0, chayaFlickerTimer - dt);
+      }
+      const targetDim = chayaLightsOff ? 1 : 0;
+      chayaDimLevel += (targetDim - chayaDimLevel) * Math.min(1, dt * 11);
+    } else {
+      if (chayaLightsOff) {
+        chayaLightsOff = false;
+        updateStageMetaHud();
+      }
+      chayaDimLevel = Math.max(0, chayaDimLevel - dt * 8);
+      chayaFlickerTimer = 0;
+    }
+
+    // Theme 3 (PG Late-Night Grind): RGB gaming strip glare + trailing neon afterimage ghosts!
+    if (themeNow && themeNow.rgbGlare && running) {
+      rgbPulsePhase += dt * 3.4;
+      if (mosquitoes.length > 0 && encounter.phase === "flyby") {
+        const lead = mosquitoes[0];
+        rgbTrail.push({ x: lead.x, y: lead.y, r: lead.r, dir: lead.dir, life: 0.34, seed: lead.seed });
+        if (rgbTrail.length > 10) rgbTrail.shift();
+      }
+      for (let i = rgbTrail.length - 1; i >= 0; i--) {
+        rgbTrail[i].life -= dt;
+        if (rgbTrail[i].life <= 0) rgbTrail.splice(i, 1);
+      }
+    } else if (rgbTrail.length > 0) {
+      rgbTrail = [];
+    }
+
+    // Theme 5 (Exam Week 3 AM): drowsy eyelids droop & briefly blink shut!
+    if (themeNow && themeNow.sleepyBlink && running && !isPowerCutActive() && !activeEncounterPowers.flash) {
+      if (sleepyState === "awake") {
+        sleepyClose = Math.max(0, sleepyClose - dt * 4.5);
+        sleepyTimer -= dt;
+        if (sleepyTimer <= 0) {
+          sleepyState = "yawn";
+          sleepyHold = 0.65;
+          popups.push({
+            x: width * 0.25,
+            y: Math.max(96, height * 0.6),
+            text: "*yawn...*",
+            color: "#fde047",
+            life: 0.75,
+            maxLife: 0.75,
+            vy: -20,
+            scale: 0.9,
+          });
+        }
+      } else if (sleepyState === "yawn") {
+        sleepyClose = Math.min(0.32, sleepyClose + dt * 0.9);
+        sleepyHold -= dt;
+        if (sleepyHold <= 0) {
+          sleepyState = "blink";
+          sleepyHold = 0.7 + Math.random() * 0.28;
+          updateStageMetaHud();
+        }
+      } else {
+        sleepyClose = Math.min(1.0, sleepyClose + dt * 6.5);
+        sleepyHold -= dt;
+        if (sleepyHold <= 0) {
+          sleepyState = "awake";
+          sleepyTimer = 3.8 + Math.random() * 2.2;
+          updateStageMetaHud();
+        }
+      }
+    } else {
+      if (sleepyState !== "awake") {
+        sleepyState = "awake";
+        updateStageMetaHud();
+      }
+      sleepyClose = Math.max(0, sleepyClose - dt * 6);
+    }
+
+    // Theme 6 (Ernakulam Rain Storm): periodic heavy cross-wind surges whip rain & mosquitoes!
+    if (themeNow && themeNow.stormTurbulence && running) {
+      stormGustTimer -= dt;
+      if (stormGustTimer <= 0 && stormGustActive <= 0.05) {
+        stormGustActive = 1.0;
+        stormGustDir = Math.random() < 0.5 ? 1 : -1;
+        stormGustTimer = 3.2 + Math.random() * 2.4;
+        updateStageMetaHud();
+      }
+      if (stormGustActive > 0) {
+        stormGustActive = Math.max(0, stormGustActive - dt * 0.65);
+        if (stormGustActive <= 0) updateStageMetaHud();
+      }
+    } else {
+      stormGustActive = 0;
+    }
+
+    // Hold encounter spawning cleanly during brief streak celebration or power draft choice!
+    if (rewardPauseTimer > 0) {
+      rewardPauseTimer = Math.max(0, rewardPauseTimer - dt);
+    }
+
+    if (running) {
+      // STRICTLY ONE mosquito encounter at a time (paused while picking powers or celebrating!)
       if (encounter.phase === "idle") {
-        spawnTimer -= dt;
-        if (spawnTimer <= 0) {
-          startMosquitoEncounter();
+        if (rewardPauseTimer <= 0 && pendingChoiceCount <= 0) {
+          spawnTimer -= dt;
+          if (spawnTimer <= 0) {
+            startMosquitoEncounter();
+          }
         }
       } else if (encounter.phase === "starting") {
         // Watchdog guarantees an audio promise can never stall the game forever
@@ -1343,46 +2263,95 @@
         }
 
         if (encounter.phase === "flyby" && mosquitoes.length > 0) {
-          const mq = mosquitoes[0];
           const span = Math.max(0.25, encounter.exitTime - encounter.enterTime);
-          const u = (t - encounter.enterTime) / span;
+          const slowScale = getDynamicSlowScale();
+          let u;
+          if (slowScale < 1.0) {
+            // Truly dramatic dynamic slow-mo! Decouple from raw audio clock while Coil is active
+            slowFlybyProgress += (dt / span) * slowScale;
+            u = slowFlybyProgress;
+          } else {
+            u = (t - encounter.enterTime) / span;
+            slowFlybyProgress = u;
+          }
           const eased = dopplerEase(u);
-          encounter.speedFactor = dopplerSpeedNorm(u);
+          encounter.speedFactor = dopplerSpeedNorm(u) * (slowScale < 1 ? 0.55 : 1.0);
 
           const startX = encounter.fromLeft ? -52 : width + 52;
           const endX = encounter.fromLeft ? width + 52 : -52;
-          mq.x = startX + (endX - startX) * eased;
-          mq.y = encounter.baseY + Math.sin(elapsed * encounter.waveFreq + encounter.phaseOffset) * encounter.waveAmp;
-          mq.wingPhase += dt * (44 + encounter.speedFactor * 42);
+          const leadX = startX + (endX - startX) * eased;
+
+          for (const mq of mosquitoes) {
+            // Theme 6 (Storm Wind Surge): slight sideways whip push!
+            const stormPush = stormGustActive > 0 ? Math.sin(elapsed * 16 + mq.seed) * stormGustActive * 18 * stormGustDir : 0;
+            mq.x = leadX + (mq.offsetX || 0) + stormPush;
+            let dyOffset = Math.sin(elapsed * encounter.waveFreq + encounter.phaseOffset + (mq.seed % 7) * 0.2) * encounter.waveAmp;
+            if (encounter.pathStyle === "straight") dyOffset *= 0.2;
+            else if (encounter.pathStyle === "dive") dyOffset += (eased - 0.5) * (encounter.diveDelta || 0);
+            else if (encounter.pathStyle === "drunk") {
+              dyOffset += Math.sin(elapsed * 7.5 + mq.seed) * encounter.waveAmp * 0.42;
+            }
+            // Theme 1 (Hostel Night): gentle visible ceiling-fan breeze sway!
+            if (themeNow && themeNow.fanBreeze) {
+              dyOffset += Math.sin(elapsed * 3.2 + mq.seed) * 10 * Math.max(0.8, getSceneMetrics().scale);
+            }
+            if (encounter.fanGust) {
+              dyOffset += Math.sin(eased * Math.PI) * encounter.fanGust;
+            }
+            if (stormGustActive > 0) {
+              dyOffset += Math.cos(elapsed * 11 + mq.seed) * 18 * stormGustActive;
+            }
+            mq.y = Math.max(66, Math.min(height * 0.62, encounter.baseY + (mq.offsetY || 0) + dyOffset));
+            mq.wingPhase += dt * (44 + encounter.speedFactor * 42) * slowScale;
+          }
+
+          // Odomos Homing Aim Lock superpower: reticle tracks the lead target live
+          if (activeEncounterPowers.magnet && mosquitoes.length > 0) {
+            updateAimFromPoint(mosquitoes[0].x, mosquitoes[0].y);
+          }
 
           // Live stereo racing-car pan synced directly to horizontal screen position
-          const pan = Math.max(-0.95, Math.min(0.95, (mq.x / Math.max(1, width)) * 1.9 - 0.95));
+          const pan = Math.max(-0.95, Math.min(0.95, (leadX / Math.max(1, width)) * 1.9 - 0.95));
           sound.setTauntPan(pan);
 
           // Exited far side without being shot
           if (u >= 1.0 && !encounter.escaped) {
+            const didAttempt = encounter.shotsLeft < 2;
             encounter.escaped = true;
             mosquitoes = [];
-            recordMiss();
-            // Let the rest of the audio finish smoothly before onEnded resets encounter to idle
+            activeEncounterPowers = { slow: false, magnet: false, flash: false, zap: false };
+            recordMiss(didAttempt);
             encounter.phase = "tail";
             encounter.speedFactor = 0;
             updateAmmoHud();
+            updatePowersHud();
           }
         }
       } else if (encounter.phase === "tail") {
-        // Safety guard in case onEnded doesn't fire quickly enough
         if (!sound.isTauntPlaying()) {
           encounter.phase = "idle";
           spawnTimer = 0.85 + Math.random() * 1.3;
         }
       }
 
-      // Update projectiles & check swept collision
+      // Update projectiles (including TRUE homing steering for Odomos Aim!) & swept collision
       for (let i = projectiles.length - 1; i >= 0; i--) {
         const p = projectiles[i];
         p.prevX = p.x;
         p.prevY = p.y;
+
+        if (p.homing && mosquitoes.length > 0) {
+          const target = mosquitoes[0];
+          const dx = target.x - p.x;
+          const dy = target.y - p.y;
+          const distToTarget = Math.hypot(dx, dy);
+          if (distToTarget > 1) {
+            const desiredSpeed = p.speed || Math.hypot(p.vx, p.vy) || 1200;
+            p.vx = (dx / distToTarget) * desiredSpeed;
+            p.vy = (dy / distToTarget) * desiredSpeed;
+          }
+        }
+
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.life -= dt;
@@ -1445,11 +2414,136 @@
             r: t.r,
             rot: t.rot,
             seed: t.seed,
+            alpha: 1,
+            fading: false,
           });
-          if (floorTissues.length > 36) {
-            floorTissues.shift();
+          // FIFO cap: keep at most 5 crumpled tissues on the floor; oldest fades away first!
+          const activeTissues = floorTissues.filter((ft) => !ft.fading);
+          if (activeTissues.length > 5) {
+            activeTissues[0].fading = true;
           }
         }
+      }
+    }
+
+    // Smoothly fade oldest tissues out
+    for (let i = floorTissues.length - 1; i >= 0; i--) {
+      const ft = floorTissues[i];
+      if (ft.fading) {
+        ft.alpha = Math.max(0, (ft.alpha ?? 1) - dt * 1.4);
+        if (ft.alpha <= 0) floorTissues.splice(i, 1);
+      }
+    }
+
+    // Falling dead normal mosquitoes landing on the open floor (off bed/stickman!)
+    for (let i = fallingBodies.length - 1; i >= 0; i--) {
+      const fb = fallingBodies[i];
+      fb.vy += fb.grav * dt;
+      fb.x += fb.vx * dt;
+      fb.y += fb.vy * dt;
+      fb.rot += fb.vRot * dt;
+      // Clamp x smoothly inside screen so falling dead mosquitoes are ALWAYS visible
+      fb.x = Math.max(24, Math.min(width - 24, fb.x));
+      if (fb.y >= fb.landY && fb.vy > 0) {
+        fallingBodies.splice(i, 1);
+        floorBodies.push({
+          x: Math.max(24, Math.min(width - 24, fb.x)),
+          y: fb.landY,
+          r: fb.r,
+          dir: fb.dir || 1,
+          rot: (Math.random() - 0.5) * 0.25, // settles upside down nicely on floor
+          variant: fb.variant,
+          seed: fb.seed,
+          life: 9 + Math.random() * 4, // automatically disappears one by one over time!
+          alpha: 1,
+          fading: false,
+        });
+        // FIFO cap: keep at most 4 dead mosquitoes on the floor; oldest disappears first!
+        const activeBodies = floorBodies.filter((b) => !b.fading);
+        if (activeBodies.length > 4) {
+          activeBodies[0].fading = true;
+        }
+      }
+    }
+
+    for (let i = floorBodies.length - 1; i >= 0; i--) {
+      const fb = floorBodies[i];
+      if (!fb.fading && typeof fb.life === "number") {
+        fb.life -= dt;
+        if (fb.life <= 0) fb.fading = true;
+      }
+      if (fb.fading) {
+        fb.alpha = Math.max(0, (fb.alpha ?? 1) - dt * 1.4);
+        if (fb.alpha <= 0) floorBodies.splice(i, 1);
+      }
+    }
+
+    // Dead Boss body physics: tumbles from kill spot onto the open floor like a regular mosquito!
+    if (floorBossTrophy && floorBossTrophy.falling) {
+      floorBossTrophy.vy += floorBossTrophy.grav * dt;
+      floorBossTrophy.x += floorBossTrophy.vx * dt;
+      floorBossTrophy.y += floorBossTrophy.vy * dt;
+      floorBossTrophy.rot += floorBossTrophy.vRot * dt;
+      if (floorBossTrophy.y >= floorBossTrophy.landY && floorBossTrophy.vy > 0) {
+        floorBossTrophy.y = floorBossTrophy.landY;
+        floorBossTrophy.x = Math.max(36, Math.min(width - 36, floorBossTrophy.x));
+        floorBossTrophy.falling = false;
+        floorBossTrophy.rot = (Math.random() - 0.5) * 0.16;
+      }
+    }
+
+    // Boss Trophy random vanish countdown & unique per-monster vanish animation!
+    if (floorBossTrophy && running && floorBossTrophy.vanishTimer > 0) {
+      floorBossTrophy.vanishTimer -= dt;
+      if (floorBossTrophy.vanishTimer <= 0) {
+        floorBossTrophy.vanishing = true;
+        // Spawn unique thematic particles depending on the monster type!
+        const k = floorBossTrophy.bossKind;
+        const colors =
+          k === "zombie"
+            ? ["#a3e635", "#65a30d", "#bef264", "#3f6212"]
+            : k === "ghost"
+            ? ["#e0f2fe", "#38bdf8", "#7dd3fc", "#ffffff"]
+            : k === "swarm"
+            ? ["#ffd338", "#f97316", "#fde047", "#ffffff"]
+            : ["#c084fc", "#7f1d1d", "#fde047", "#450a0a"];
+        for (let i = 0; i < 28; i++) {
+          const ang = -Math.PI * 0.1 - Math.random() * Math.PI * 0.8;
+          const spd = 45 + Math.random() * 145;
+          particles.push({
+            x: floorBossTrophy.x + (Math.random() - 0.5) * 34,
+            y: floorBossTrophy.y - Math.random() * 14,
+            vx: Math.cos(ang) * spd * (k === "ghost" ? 0.5 : 1),
+            vy: Math.sin(ang) * spd * (k === "zombie" ? 0.4 : 1.1),
+            life: 0.9 + Math.random() * 0.7,
+            maxLife: 1.6,
+            size: 4 + Math.random() * 6,
+            color: colors[i % colors.length],
+          });
+        }
+        popups.push({
+          x: floorBossTrophy.x,
+          y: floorBossTrophy.y - 26,
+          text:
+            k === "zombie"
+              ? "MELTED!"
+              : k === "ghost"
+              ? "POOF!"
+              : k === "swarm"
+              ? "SCATTERED!"
+              : "BANISHED!",
+          color: colors[0],
+          life: 1.1,
+          maxLife: 1.1,
+          vy: -36,
+          scale: 1.1,
+        });
+      }
+    }
+    if (floorBossTrophy && floorBossTrophy.vanishing) {
+      floorBossTrophy.vanishProgress += dt * 0.95;
+      if (floorBossTrophy.vanishProgress >= 1) {
+        floorBossTrophy = null;
       }
     }
 
@@ -1771,7 +2865,7 @@
       setInk("rgba(255, 248, 232, 0.65)", 1.4);
       ctx.stroke();
       ctx.fillStyle = "#fff6dc";
-      ctx.font = `900 ${Math.round(13 * js)}px "Segoe Print", cursive`;
+      ctx.font = `900 ${Math.round(13 * js)}px "Fredoka", "Nunito", system-ui, sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("10", 0, 10 * js);
@@ -1997,7 +3091,7 @@
       ctx.closePath();
       ctx.fill();
       ctx.fillStyle = "#fff6dc";
-      ctx.font = '900 10px "Segoe Print", cursive';
+      ctx.font = '900 10px "Fredoka", "Nunito", system-ui, sans-serif';
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("10", 0, 7);
@@ -2166,7 +3260,7 @@
       // Overlay playful comic reaction badges around the sticker face
       if (levelCompleted || headExpression === "ecstatic") {
         ctx.save();
-        ctx.font = `900 ${Math.round(15 * scale)}px "Segoe Print", cursive`;
+        ctx.font = `900 ${Math.round(15 * scale)}px "Fredoka", "Nunito", system-ui, sans-serif`;
         ctx.fillStyle = "#ffd338";
         ctx.fillText("★", headX - headR * 1.25, headY - headR * 0.85 + Math.sin(elapsed * 8) * 3);
         ctx.fillText("★", headX + headR * 0.9, headY - headR * 1.1 + Math.cos(elapsed * 7) * 3);
@@ -2218,7 +3312,7 @@
         wobbleLine(eye2X - 4 * scale, eyeY, eye2X + 4 * scale, eyeY, 138, 0.4);
       } else if (levelCompleted || headExpression === "ecstatic") {
         ctx.save();
-        ctx.font = `900 ${Math.round(13 * scale)}px "Segoe Print", cursive`;
+        ctx.font = `900 ${Math.round(13 * scale)}px "Fredoka", "Nunito", system-ui, sans-serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillStyle = "#e8a317";
@@ -2247,7 +3341,7 @@
         wobbleLine(eye2X - 4 * scale, eyeY - 11 * scale, eye2X + 4 * scale, eyeY - 10 * scale, 146, 0.5);
         wobbleQuad(headX + headR * 0.02, headY + headR * 0.36 + hypeShake, headX + headR * 0.3, headY + headR * 0.78 + hypeShake, headX + headR * 0.58, headY + headR * 0.32 + hypeShake, 147, 0.7);
         ctx.save();
-        ctx.font = `900 ${Math.round(14 * scale)}px "Segoe Print", cursive`;
+        ctx.font = `900 ${Math.round(14 * scale)}px "Fredoka", "Nunito", system-ui, sans-serif`;
         ctx.fillStyle = "#e8a317";
         ctx.fillText("★", headX - headR * 1.2, headY - headR * 0.7 + Math.sin(elapsed * 8) * 3);
         ctx.fillText("★", headX + headR * 0.8, headY - headR * 1.05 + Math.cos(elapsed * 7) * 3);
@@ -2307,13 +3401,143 @@
       }
     }
 
-    // 5. Hand-drawn blanket sheet with the pivoting comedic cartoon tent/bump!
-    // Everything is purely stylized cloth-line stickman cartoon silhouette.
+    // ---------------------------------------------------------
+    // Live Top-3 Leaderboard Character Accessories!
+    // (If someone overtakes you, your crown/cape/headband/cap disappears immediately!)
+    // ---------------------------------------------------------
+    if (myLiveRank === 1) {
+      // #1 KING SNIPER: Golden Cape Collar + Gold Sunglasses + Shimmering Royal Crown!
+      ctx.save();
+      // Aura ring behind head
+      const kingAura = ctx.createRadialGradient(headX, headY, headR * 0.6, headX, headY, headR * 2.1);
+      kingAura.addColorStop(0, "rgba(255, 211, 56, 0.36)");
+      kingAura.addColorStop(1, "rgba(255, 211, 56, 0)");
+      ctx.fillStyle = kingAura;
+      ctx.beginPath();
+      ctx.arc(headX, headY, headR * 2.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Royal red/gold cape trim peeking near neck/blanket shoulder
+      ctx.fillStyle = "#b91c1c";
+      ctx.beginPath();
+      ctx.moveTo(headX + headR * 0.45, headY + headR * 0.55);
+      ctx.lineTo(blanketLeft + 18 * scale, mattressTop - 10 * scale);
+      ctx.lineTo(blanketLeft + 10 * scale, mattressTop + 6 * scale);
+      ctx.lineTo(headX + headR * 0.15, headY + headR * 0.92);
+      ctx.closePath();
+      ctx.fill();
+      setInk("#ffd338", 2.0);
+      ctx.stroke();
+
+      // Sleek gold-trimmed sunglasses (only on drawn stickman face, skip over photo sticker)
+      if (!faceStickerImg) {
+        ctx.fillStyle = "#1e2329";
+        ctx.fillRect(headX + headR * 0.04, headY - headR * 0.25, headR * 0.34, headR * 0.22);
+        ctx.fillRect(headX + headR * 0.44, headY - headR * 0.25, headR * 0.34, headR * 0.22);
+        setInk("#ffd338", 2.0);
+        ctx.strokeRect(headX + headR * 0.04, headY - headR * 0.25, headR * 0.34, headR * 0.22);
+        ctx.strokeRect(headX + headR * 0.44, headY - headR * 0.25, headR * 0.34, headR * 0.22);
+        ctx.beginPath();
+        ctx.moveTo(headX + headR * 0.38, headY - headR * 0.16);
+        ctx.lineTo(headX + headR * 0.44, headY - headR * 0.16);
+        ctx.stroke();
+      }
+
+      // Golden doodle Crown with gems perched on top of head!
+      const cy = headY - headR * 1.02 + hypeShake;
+      const cw = headR * 1.28;
+      const ch = headR * 0.72;
+      ctx.fillStyle = "#ffd338";
+      ctx.beginPath();
+      ctx.moveTo(headX - cw * 0.5, cy);
+      ctx.lineTo(headX - cw * 0.58, cy - ch * 0.95);
+      ctx.lineTo(headX - cw * 0.18, cy - ch * 0.45);
+      ctx.lineTo(headX, cy - ch * 1.15);
+      ctx.lineTo(headX + cw * 0.18, cy - ch * 0.45);
+      ctx.lineTo(headX + cw * 0.58, cy - ch * 0.95);
+      ctx.lineTo(headX + cw * 0.5, cy);
+      ctx.closePath();
+      ctx.fill();
+      setInk("#7a4a00", 2.2);
+      ctx.stroke();
+      // Crown gems
+      ctx.fillStyle = "#ef4444";
+      ctx.beginPath(); ctx.arc(headX, cy - ch * 0.34, 2.8 * scale, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#3b82f6";
+      ctx.beginPath(); ctx.arc(headX - cw * 0.32, cy - ch * 0.26, 2.1 * scale, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(headX + cw * 0.32, cy - ch * 0.26, 2.1 * scale, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    } else if (myLiveRank === 2) {
+      // #2 SILVER SWATTER: Sleek Silver Headband with fluttering ribbon + Star Medal!
+      ctx.save();
+      const sAura = ctx.createRadialGradient(headX, headY, headR * 0.7, headX, headY, headR * 1.85);
+      sAura.addColorStop(0, "rgba(191, 219, 254, 0.32)");
+      sAura.addColorStop(1, "rgba(191, 219, 254, 0)");
+      ctx.fillStyle = sAura;
+      ctx.beginPath();
+      ctx.arc(headX, headY, headR * 1.85, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Headband
+      setInk("#60a5fa", 5.2 * scale);
+      ctx.beginPath();
+      ctx.moveTo(headX - headR * 0.92, headY - headR * 0.42 + hypeShake);
+      ctx.quadraticCurveTo(headX, headY - headR * 0.62 + hypeShake, headX + headR * 0.92, headY - headR * 0.4 + hypeShake);
+      ctx.stroke();
+      setInk("#e2e8f0", 2.4 * scale);
+      ctx.stroke();
+      // Fluttering tails
+      const wave = Math.sin(elapsed * 8) * 6 * scale;
+      setInk("#93c5fd", 3.2 * scale);
+      wobbleQuad(headX - headR * 0.92, headY - headR * 0.42, headX - headR * 1.45, headY - headR * 0.5 + wave, headX - headR * 1.85, headY - headR * 0.25 + wave, 181, 0.8);
+      // Silver medal at shoulder
+      ctx.fillStyle = "#e2e8f0";
+      ctx.beginPath();
+      ctx.arc(blanketLeft + 4 * scale, mattressTop - 5 * scale, 6.5 * scale, 0, Math.PI * 2);
+      ctx.fill();
+      setInk("#1e3a8a", 1.8);
+      ctx.stroke();
+      ctx.restore();
+    } else if (myLiveRank === 3) {
+      // #3 BRONZE CLAPPER: Stylish Backward Copper/Bronze Street Cap + Shoulder Patch!
+      ctx.save();
+      const capY = headY - headR * 0.55 + hypeShake;
+      ctx.fillStyle = "#c26d2d";
+      ctx.beginPath();
+      ctx.arc(headX, capY, headR * 0.92, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      setInk("#4a250a", 2.2);
+      ctx.stroke();
+      // Backward brim
+      ctx.fillStyle = "#ea580c";
+      ctx.beginPath();
+      ctx.moveTo(headX - headR * 0.78, capY - 2 * scale);
+      ctx.lineTo(headX - headR * 1.48, capY + 2 * scale);
+      ctx.lineTo(headX - headR * 1.4, capY + 7 * scale);
+      ctx.lineTo(headX - headR * 0.65, capY + 4 * scale);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Warm bronze patch
+      ctx.fillStyle = "#fdba74";
+      ctx.beginPath();
+      ctx.arc(blanketLeft + 4 * scale, mattressTop - 5 * scale, 5.5 * scale, 0, Math.PI * 2);
+      ctx.fill();
+      setInk("#7c2d12", 1.6);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 5. Hand-drawn blanket sheet with a uniform-width pivoting cartoon bump!
+    // Kept purely as a stylized covered cloth-line stickman cartoon silhouette.
     const tip = getBumpTip(m);
-    const perpX = -Math.sin(aimAngle);
-    const perpY = Math.cos(aimAngle);
-    const baseHalfW = 19 * scale;
-    const tipHalfW = 10.5 * scale;
+    const dirX = Math.cos(aimAngle);
+    const dirY = Math.sin(aimAngle);
+    const perpX = -dirY;
+    const perpY = dirX;
+    // Equal width at base and top so pointing straight up looks like a smooth rounded cloth bump (not a cone!)
+    const shaftHalfW = 9.5 * scale;
 
     // Breathing gentle rise when idle
     const breathe = Math.sin(elapsed * 2.4) * 2.5 * scale;
@@ -2321,23 +3545,37 @@
     const footRight = bedRight - 14 * scale;
     const footPeakY = mattressTop - 25 * scale; // feet sticking up at end of bed
 
-    // Base points of the blanket bump on the bedsheet line
-    const bLeftX = pivotX - Math.abs(perpX) * baseHalfW - baseHalfW * 0.35;
-    const bLeftY = pivotY + 2 * scale;
-    const bRightX = pivotX + Math.abs(perpX) * baseHalfW + baseHalfW * 0.35;
-    const bRightY = pivotY + 2 * scale;
+    // Parallel base offsets perpendicular to aimAngle (same width as tip!)
+    const baseC = { x: pivotX, y: pivotY + 2 * scale };
+    const b1 = { x: baseC.x + perpX * shaftHalfW, y: baseC.y + perpY * shaftHalfW };
+    const b2 = { x: baseC.x - perpX * shaftHalfW, y: baseC.y - perpY * shaftHalfW };
+    // Clamp base Y slightly inside mattress so angled aims stay neatly tucked under the sheet
+    const bL_raw = b1.x <= b2.x ? b1 : b2;
+    const bR_raw = b1.x <= b2.x ? b2 : b1;
+    const bLeftX = bL_raw.x;
+    const bLeftY = Math.max(mattressTop - 10 * scale, bL_raw.y);
+    const bRightX = bR_raw.x;
+    const bRightY = Math.max(mattressTop - 10 * scale, bR_raw.y);
 
-    // Rounded tent peak control points pointing strictly along aimAngle
-    const tL = { x: tip.x + perpX * tipHalfW, y: tip.y + perpY * tipHalfW };
-    const tR = { x: tip.x - perpX * tipHalfW, y: tip.y - perpY * tipHalfW };
-    const tTop = { x: tip.x + Math.cos(aimAngle) * 10 * scale, y: tip.y + Math.sin(aimAngle) * 10 * scale };
+    // Parallel top shoulder points matching the base width + rounded dome cap
+    const domeTipLen = (8.5 - recoil * 2.0) * scale;
+    const t1 = { x: tip.x + perpX * shaftHalfW, y: tip.y + perpY * shaftHalfW };
+    const t2 = { x: tip.x - perpX * shaftHalfW, y: tip.y - perpY * shaftHalfW };
+    const tTop = { x: tip.x + dirX * domeTipLen, y: tip.y + dirY * domeTipLen };
 
     // Order left/right sides cleanly so the silhouette never self-twists regardless of aim side
-    const sideLeft = (tL.x - bLeftX) * (tL.x - bLeftX) + (tL.y - bLeftY) * (tL.y - bLeftY)
-      < (tR.x - bLeftX) * (tR.x - bLeftX) + (tR.y - bLeftY) * (tR.y - bLeftY)
-      ? tL
-      : tR;
-    const sideRight = sideLeft === tL ? tR : tL;
+    const sideLeft = (t1.x - bLeftX) * (t1.x - bLeftX) + (t1.y - bLeftY) * (t1.y - bLeftY)
+      < (t2.x - bLeftX) * (t2.x - bLeftX) + (t2.y - bLeftY) * (t2.y - bLeftY)
+      ? t1
+      : t2;
+    const sideRight = sideLeft === t1 ? t2 : t1;
+
+    // Subtle mid-shaft bezier bulge so it reads smoothly like cloth pushed straight up
+    const bulge = (0.8 + recoil * 1.4) * scale;
+    const midLeftX = (bLeftX + sideLeft.x) * 0.5 - dirY * bulge * (sideLeft.x <= sideRight.x ? -1 : 1);
+    const midLeftY = (bLeftY + sideLeft.y) * 0.5;
+    const midRightX = (bRightX + sideRight.x) * 0.5 + dirY * bulge * (sideLeft.x <= sideRight.x ? -1 : 1);
+    const midRightY = (bRightY + sideRight.y) * 0.5;
 
     // Fill blanket silhouette in crisp paper white so it occludes lines behind it
     ctx.fillStyle = "#fffdf6";
@@ -2345,10 +3583,10 @@
     ctx.moveTo(blanketLeft, mattressTop + 26 * scale);
     ctx.quadraticCurveTo(blanketLeft + 2 * scale, mattressTop - 16 * scale + breathe, blanketLeft + 34 * scale, mattressTop - 14 * scale + breathe);
     ctx.quadraticCurveTo(bLeftX - 8 * scale, mattressTop - 6 * scale, bLeftX, bLeftY);
-    // Rise up into the pivoting cartoon bump tent under the sheet
-    ctx.quadraticCurveTo(bLeftX * 0.45 + sideLeft.x * 0.55, bLeftY * 0.45 + sideLeft.y * 0.55, sideLeft.x, sideLeft.y);
+    // Straight parallel rise up into rounded cloth cap
+    ctx.quadraticCurveTo(midLeftX, midLeftY, sideLeft.x, sideLeft.y);
     ctx.quadraticCurveTo(tTop.x, tTop.y, sideRight.x, sideRight.y);
-    ctx.quadraticCurveTo(bRightX * 0.45 + sideRight.x * 0.55, bRightY * 0.45 + sideRight.y * 0.55, bRightX, bRightY);
+    ctx.quadraticCurveTo(midRightX, midRightY, bRightX, bRightY);
     // Continue over feet lump to footboard
     ctx.quadraticCurveTo(footRight - 55 * scale, mattressTop - 6 * scale, footRight - 14 * scale, footPeakY);
     ctx.quadraticCurveTo(footRight + 8 * scale, footPeakY - 2 * scale, footRight + 4 * scale, mattressTop + 28 * scale);
@@ -2361,45 +3599,45 @@
     wobbleQuad(blanketLeft, mattressTop + 26 * scale, blanketLeft + 2 * scale, mattressTop - 16 * scale + breathe, blanketLeft + 34 * scale, mattressTop - 14 * scale + breathe, 160, 1.4);
     wobbleQuad(blanketLeft + 34 * scale, mattressTop - 14 * scale + breathe, bLeftX - 6 * scale, mattressTop - 6 * scale, bLeftX, bLeftY, 161, 1.3);
 
-    // Tent bump contour lines
-    wobbleQuad(bLeftX, bLeftY, bLeftX * 0.45 + sideLeft.x * 0.55, bLeftY * 0.45 + sideLeft.y * 0.55, sideLeft.x, sideLeft.y, 162, 1.3);
-    wobbleQuad(sideLeft.x, sideLeft.y, tTop.x, tTop.y, sideRight.x, sideRight.y, 163, 1.2);
-    wobbleQuad(sideRight.x, sideRight.y, bRightX * 0.45 + sideRight.x * 0.55, bRightY * 0.45 + sideRight.y * 0.55, bRightX, bRightY, 164, 1.3);
+    // Uniform-width cloth column & rounded dome contour lines
+    wobbleQuad(bLeftX, bLeftY, midLeftX, midLeftY, sideLeft.x, sideLeft.y, 162, 1.15);
+    wobbleQuad(sideLeft.x, sideLeft.y, tTop.x, tTop.y, sideRight.x, sideRight.y, 163, 1.15);
+    wobbleQuad(sideRight.x, sideRight.y, midRightX, midRightY, bRightX, bRightY, 164, 1.15);
 
     // Feet end contour & blanket drape edge
     wobbleQuad(bRightX, bRightY, footRight - 55 * scale, mattressTop - 6 * scale, footRight - 14 * scale, footPeakY, 165, 1.4);
     wobbleQuad(footRight - 14 * scale, footPeakY, footRight + 8 * scale, footPeakY - 2 * scale, footRight + 4 * scale, mattressTop + 28 * scale, 166, 1.3);
     wobbleQuad(footRight + 4 * scale, mattressTop + 28 * scale, pivotX, mattressTop + 34 * scale, blanketLeft, mattressTop + 26 * scale, 167, 1.7);
 
-    // Subtle hand-drawn cloth crease / tension lines on the blanket
-    setInk("rgba(30, 35, 41, 0.4)", 1.6);
+    // Subtle hand-drawn cloth crease / tension lines along the straight column
+    setInk("rgba(30, 35, 41, 0.36)", 1.5);
     wobbleLine(blanketLeft + 20 * scale, mattressTop - 8 * scale, blanketLeft + 28 * scale, mattressTop + 20 * scale, 170, 1.0);
-    wobbleLine(bLeftX + 6 * scale, bLeftY + 8 * scale, pivotX + Math.cos(aimAngle) * 28 * scale, pivotY + Math.sin(aimAngle) * 28 * scale, 171, 1.1);
-    wobbleLine(bRightX - 6 * scale, bRightY + 10 * scale, pivotX + Math.cos(aimAngle) * 22 * scale, pivotY + Math.sin(aimAngle) * 22 * scale, 172, 1.0);
+    wobbleLine(bLeftX + 3 * scale, bLeftY + 2 * scale, sideLeft.x - dirX * 14 * scale + (sideRight.x - sideLeft.x) * 0.14, sideLeft.y - dirY * 14 * scale, 171, 0.9);
+    wobbleLine(bRightX - 3 * scale, bRightY + 2 * scale, sideRight.x - dirX * 14 * scale - (sideRight.x - sideLeft.x) * 0.14, sideRight.y - dirY * 14 * scale, 172, 0.9);
     // Cute blanket stripes / doodle stitching near the hem
     wobbleQuad(blanketLeft + 8 * scale, mattressTop + 17 * scale, pivotX, mattressTop + 25 * scale, footRight - 4 * scale, mattressTop + 19 * scale, 173, 1.2);
 
-    // Recoil action lines around the tent tip when firing
-    if (recoil > 0.25) {
+    // Recoil action lines around the rounded tip when firing
+    if (recoil > 0.2) {
       setInk("rgba(217, 59, 72, 0.85)", 2.2);
-      for (const offset of [-0.55, 0, 0.55]) {
+      for (const offset of [-0.5, 0, 0.5]) {
         const a = aimAngle + offset;
         wobbleLine(
           tTop.x + Math.cos(a) * 10 * scale,
           tTop.y + Math.sin(a) * 10 * scale,
-          tTop.x + Math.cos(a) * (24 + recoil * 10) * scale,
-          tTop.y + Math.sin(a) * (24 + recoil * 10) * scale,
+          tTop.x + Math.cos(a) * (24 + recoil * 12) * scale,
+          tTop.y + Math.sin(a) * (24 + recoil * 12) * scale,
           180 + Math.round(offset * 10),
           0.9
         );
       }
     }
 
-    // Stickman arm with detailed cartoon palm & fingers sliding dynamically along the blanket bump!
+    // Stickman arm with detailed cartoon palm & fingers sliding smoothly along the uniform bump!
     const shoulderX = headX + headR * 0.92;
     const shoulderY = mattressTop - 10 * scale + breathe;
-    const slideAmp = (0.04 + aimMotion * 0.12 + getProgressRatio() * 0.05) * (running ? 1 : 0.35);
-    const gripRatio = Math.max(0.32, Math.min(0.68, 0.49 + Math.sin(handSlidePhase) * slideAmp - recoil * 0.1));
+    const slideAmp = (0.045 + aimMotion * 0.14 + getProgressRatio() * 0.06) * (running ? 1 : 0.35);
+    const gripRatio = Math.max(0.28, Math.min(0.72, 0.5 + Math.sin(handSlidePhase) * slideAmp - recoil * 0.14));
     const gripDist = tip.len * gripRatio;
     const gripX = pivotX + Math.cos(aimAngle) * gripDist;
     const gripY = pivotY + Math.sin(aimAngle) * gripDist;
@@ -2482,7 +3720,7 @@
     }
 
     // Little hand-drawn "BZZZ!" warning text near the incoming edge
-    ctx.font = `900 ${Math.round(14.5 * Math.max(0.9, m.scale))}px "Segoe Print", "Chalkboard SE", "Comic Sans MS", cursive`;
+    ctx.font = `900 ${Math.round(14.5 * Math.max(0.9, m.scale))}px "Fredoka", "Nunito", system-ui, sans-serif`;
     ctx.textAlign = fromLeft ? "left" : "right";
     ctx.textBaseline = "middle";
     const jitter = Math.sin(elapsed * 28) * 2 * lvl;
@@ -2498,6 +3736,99 @@
   function drawMosquito(mq) {
     const s = mq.r / 22;
     const boost = encounter.speedFactor || 0;
+
+    // Distinct Boss Renderers: Vampire Bat, Zombie Mosquito, Phantom Ghost Moth!
+    if (mq.bossKind === "bat" || mq.bossKind === "bat_king") {
+      const isKing = mq.bossKind === "bat_king";
+      ctx.save();
+      ctx.translate(mq.x, mq.y);
+      ctx.scale(mq.dir, 1);
+      const flap = Math.sin(mq.wingPhase * 0.6) * 14 * s;
+      // Leathery bat wings
+      ctx.fillStyle = isKing ? "#450a0a" : "#2e1065";
+      setInk(isKing ? "#ffd338" : "#c084fc", 2.2);
+      ctx.beginPath();
+      ctx.moveTo(0, -2 * s);
+      ctx.quadraticCurveTo(-18 * s, -28 * s + flap, -40 * s, -8 * s + flap);
+      ctx.quadraticCurveTo(-24 * s, 8 * s, -12 * s, 6 * s);
+      ctx.quadraticCurveTo(-8 * s, 14 * s, 0, 8 * s);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Body & fangs
+      ctx.fillStyle = isKing ? "#7f1d1d" : "#3b0764";
+      wobbleEllipse(2 * s, 2 * s, 13 * s, 15 * s, mq.seed + 1, 0.7, 12);
+      ctx.fill();
+      ctx.stroke();
+      // Pointy ears + optional royal crown
+      ctx.beginPath();
+      ctx.moveTo(-4 * s, -10 * s); ctx.lineTo(-9 * s, -24 * s); ctx.lineTo(2 * s, -13 * s);
+      ctx.moveTo(5 * s, -12 * s); ctx.lineTo(12 * s, -25 * s); ctx.lineTo(12 * s, -9 * s);
+      ctx.fill(); ctx.stroke();
+      if (isKing) {
+        ctx.fillStyle = "#ffd338";
+        ctx.beginPath();
+        ctx.moveTo(-6 * s, -14 * s); ctx.lineTo(-7 * s, -28 * s); ctx.lineTo(0, -21 * s);
+        ctx.lineTo(4 * s, -30 * s); ctx.lineTo(9 * s, -20 * s); ctx.lineTo(12 * s, -14 * s);
+        ctx.closePath(); ctx.fill();
+        setInk("#7a4a00", 1.8); ctx.stroke();
+      }
+      // Glowing eyes & white vampire fangs
+      ctx.fillStyle = "#fde047";
+      ctx.beginPath(); ctx.arc(6 * s, -3 * s, 3.2 * s, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath(); ctx.moveTo(5 * s, 7 * s); ctx.lineTo(7 * s, 14 * s); ctx.lineTo(9 * s, 7 * s); ctx.fill();
+      ctx.restore();
+      drawTauntAndHp(mq, s);
+      return;
+    }
+
+    if (mq.bossKind === "ghost") {
+      ctx.save();
+      ctx.globalAlpha = 0.42 + 0.48 * Math.abs(Math.sin(elapsed * 4.5 + mq.seed));
+      ctx.translate(mq.x, mq.y);
+      ctx.scale(mq.dir, 1);
+      const wingUp = Math.sin(mq.wingPhase * 0.6) * 8 * s;
+      ctx.fillStyle = "#e0f2fe";
+      setInk("#38bdf8", 2.4);
+      wobbleEllipse(-8 * s, -10 * s - wingUp, 18 * s, 9 * s, mq.seed + 1, 1.0, 12, -0.35);
+      ctx.fill(); ctx.stroke();
+      wobbleEllipse(2 * s, 2 * s, 15 * s, 11 * s, mq.seed + 2, 1.2, 14);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#0ea5e9";
+      ctx.beginPath(); ctx.arc(7 * s, -2 * s, 3.2 * s, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      drawTauntAndHp(mq, s);
+      return;
+    }
+
+    if (mq.bossKind === "zombie") {
+      ctx.save();
+      ctx.translate(mq.x, mq.y);
+      ctx.scale(mq.dir, 1);
+      const wingUp = Math.sin(mq.wingPhase) * 6 * s;
+      ctx.fillStyle = "rgba(134, 239, 172, 0.55)";
+      setInk("#166534", 2.2);
+      wobbleEllipse(-5 * s, -14 * s - wingUp, 15 * s, 7 * s, mq.seed + 1, 1.2, 10, -0.45);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#4d7c0f";
+      wobbleEllipse(-12 * s, 3 * s, 14 * s, 8 * s, mq.seed + 6, 1.2, 12, -0.15);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#65a30d";
+      wobbleEllipse(3 * s, 0, 9.5 * s, 8 * s, mq.seed + 9, 1.0, 12);
+      ctx.fill(); ctx.stroke();
+      // Glowing green zombie eye & stitched X
+      ctx.fillStyle = "#bef264";
+      ctx.beginPath(); ctx.arc(6 * s, -2 * s, 3.1 * s, 0, Math.PI * 2); ctx.fill();
+      setInk("#1a2e05", 1.8);
+      wobbleLine(-14 * s, -2 * s, -8 * s, 7 * s, mq.seed + 11, 0.4);
+      wobbleLine(-8 * s, -2 * s, -14 * s, 7 * s, mq.seed + 12, 0.4);
+      setInk("#84cc16", 2.3);
+      wobbleLine(11 * s, 1 * s, 25 * s, 5 * s, mq.seed + 10, 0.5);
+      ctx.restore();
+      drawTauntAndHp(mq, s);
+      return;
+    }
 
     // Hand-drawn racing-car Doppler speed lines trailing behind the mosquito!
     if (boost > 0.12) {
@@ -2555,22 +3886,40 @@
     wobbleQuad(0, 5 * s, -2 * s, 17 * s, -6 * s, 24 * s, mq.seed + 4, 0.7, 5);
     wobbleQuad(4 * s, 4 * s, 10 * s, 14 * s, 12 * s, 20 * s, mq.seed + 5, 0.7, 5);
 
-    // Striped abdomen
-    ctx.fillStyle = "#fffdf6";
-    wobbleEllipse(-12 * s, 3 * s, 12 * s, 6.5 * s, mq.seed + 6, 0.9, 12, -0.18);
+    // Striped abdomen (tinted per variant: sprinter cyan, fat dark, boss crimson-gold!)
+    const abFill = mq.variant === "boss" ? "#7f1d1d" : mq.variant === "fat" ? "#475569" : mq.variant === "sprinter" ? "#cffafe" : "#fffdf6";
+    ctx.fillStyle = abFill;
+    wobbleEllipse(-12 * s, 3 * s, (mq.variant === "fat" ? 15 : 12) * s, (mq.variant === "fat" ? 9.5 : 6.5) * s, mq.seed + 6, 0.9, 12, -0.18);
     ctx.fill();
-    setInk("#1e2329", 2.3);
+    setInk(mq.variant === "boss" ? "#ffd338" : "#1e2329", mq.variant === "boss" ? 2.8 : 2.3);
     ctx.stroke();
-    setInk("#1e2329", 1.8);
+    setInk(mq.variant === "boss" ? "#fde047" : "#1e2329", 1.8);
     wobbleLine(-10 * s, -2 * s, -12 * s, 8 * s, mq.seed + 7, 0.4);
     wobbleLine(-16 * s, -1 * s, -17 * s, 7 * s, mq.seed + 8, 0.4);
 
     // Thorax & cheeky head
-    ctx.fillStyle = "#fffdf6";
+    ctx.fillStyle = mq.variant === "boss" ? "#991b1b" : "#fffdf6";
     wobbleEllipse(2 * s, 0, 8 * s, 7 * s, mq.seed + 9, 0.7, 12);
     ctx.fill();
-    setInk("#1e2329", 2.3);
+    setInk(mq.variant === "boss" ? "#ffd338" : "#1e2329", 2.3);
     ctx.stroke();
+
+    // Boss crown!
+    if (mq.variant === "boss") {
+      ctx.fillStyle = "#ffd338";
+      ctx.beginPath();
+      ctx.moveTo(-4 * s, -8 * s);
+      ctx.lineTo(-5 * s, -18 * s);
+      ctx.lineTo(0, -13 * s);
+      ctx.lineTo(3 * s, -20 * s);
+      ctx.lineTo(6 * s, -13 * s);
+      ctx.lineTo(10 * s, -17 * s);
+      ctx.lineTo(8 * s, -8 * s);
+      ctx.closePath();
+      ctx.fill();
+      setInk("#7a4a00", 1.8);
+      ctx.stroke();
+    }
 
     // Sharp pointy proboscis nose
     setInk("#d93b48", 2.1);
@@ -2587,11 +3936,16 @@
 
     ctx.restore();
 
-    // Floating mocking speech bubble (unflipped so text reads cleanly!)
+    // Floating mocking speech bubble & Boss HP bar
+    drawTauntAndHp(mq, s);
+  }
+
+  function drawTauntAndHp(mq, s) {
+    // Floating mocking speech bubble (unflipped so text reads cleanly!) — Boss HP Bar is now static at top!
     ctx.save();
     const bx = mq.x;
     const by = mq.y - 42 * s;
-    ctx.font = `800 ${Math.round(12 * Math.max(0.88, s))}px "Segoe Print", "Chalkboard SE", "Comic Sans MS", cursive`;
+    ctx.font = `800 ${Math.round(12 * Math.max(0.88, s))}px "Fredoka", "Nunito", system-ui, sans-serif`;
     const textW = ctx.measureText(mq.tauntText).width;
     const bw = textW + 14;
     const bh = 22;
@@ -2615,6 +3969,26 @@
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(ang);
+
+      // Electric Racket wide-blast spark ring!
+      if (p.isZap) {
+        ctx.save();
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, p.r * 1.15, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = "#fef08a";
+        ctx.lineWidth = 1.6;
+        for (let z = 0; z < 6; z++) {
+          const za = (z / 6) * Math.PI * 2 + elapsed * 18;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(za) * p.r * 0.7, Math.sin(za) * p.r * 0.7);
+          ctx.lineTo(Math.cos(za + 0.18) * p.r * 1.45, Math.sin(za + 0.18) * p.r * 1.45);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
 
       // Sleek white cartoon teardrop dart with glowing wavy tail
       const tailLen = 36;
@@ -2850,7 +4224,7 @@
       ctx.globalAlpha = alpha;
       ctx.translate(pop.x, pop.y);
       ctx.rotate(-0.08);
-      ctx.font = `900 ${Math.round(20 * (pop.scale || 1))}px "Segoe Print", "Chalkboard SE", "Comic Sans MS", cursive`;
+      ctx.font = `900 ${Math.round(20 * (pop.scale || 1))}px "Fredoka", "Nunito", system-ui, sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.lineWidth = 4;
@@ -2953,8 +4327,611 @@
     ctx.restore();
   }
 
+  function drawThemeBackdrop() {
+    const th = getCurrentTheme();
+    if (!th) return;
+    const wallGrad = ctx.createLinearGradient(0, 0, 0, height);
+    wallGrad.addColorStop(0, th.wallTop || "#1f2b3e");
+    wallGrad.addColorStop(0.58, th.wallMid || "#2b384b");
+    wallGrad.addColorStop(1, th.wallBot || "#344156");
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(0, 0, width, height);
+
+    // Theme LED / mood washes
+    if (th.ledLeft) {
+      const gL = ctx.createRadialGradient(width * 0.14, height * 0.12, 10, width * 0.14, height * 0.12, width * 0.48);
+      gL.addColorStop(0, th.ledLeft);
+      gL.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = gL;
+      ctx.fillRect(0, 0, width, height);
+    }
+    if (th.ledRight) {
+      const gR = ctx.createRadialGradient(width * 0.86, height * 0.12, 10, width * 0.86, height * 0.12, width * 0.48);
+      gR.addColorStop(0, th.ledRight);
+      gR.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = gR;
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    // Monsoon rain streaks (Themes 2 & 6)
+    if (th.rain) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(186, 230, 253, 0.22)";
+      ctx.lineWidth = 1.4;
+      for (let i = 0; i < 36; i++) {
+        const rx = ((i * 97 + elapsed * 140) % (width + 120)) - 60;
+        const ry = ((i * 173 + elapsed * 520) % (height + 80)) - 40;
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx - 10, ry + 26);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Lightning flash
+    if (lightningAlpha > 0) {
+      ctx.fillStyle = `rgba(224, 242, 254, ${lightningAlpha})`;
+      ctx.fillRect(0, 0, width, height);
+    }
+  }
+
+  function drawWindowOnlyLightOverlay(m) {
+    // Theme 4 (Chaya Kada Rooftop): when lights randomly switch off, ONLY light from the window stays!
+    if (!running || isPowerCutActive() || activeEncounterPowers.flash) return;
+    if (!getCurrentTheme()?.windowLightFlicker) return;
+    if (chayaDimLevel <= 0.02) return;
+
+    // Match exact window coordinates from drawRoomDoodles(m)
+    const isNarrow = width < 520;
+    const winScale = isNarrow ? Math.max(0.72, m.scale * 0.88) : m.scale;
+    const ww = 82 * winScale;
+    const wh = 88 * winScale;
+    const wx = isNarrow ? width - ww - 16 : width * (width >= 760 ? 0.8 : 0.75);
+    const wy = isNarrow ? Math.max(132, height * 0.22) : Math.max(88, height * 0.2);
+
+    // Subtle bulb-switch flicker right when toggling; completely pitch-black outside window light!
+    const flickerMod = chayaFlickerTimer > 0 ? (Math.sin(elapsed * 58) > 0.15 ? 1 : 0.35) : 1;
+    const dimAlpha = 1.0 * chayaDimLevel * flickerMod;
+
+    // Widening diagonal light shaft cast from the window down into the room
+    const beamTopL = wx;
+    const beamTopR = wx + ww;
+    const beamBotL = Math.max(0, wx - 250 * winScale);
+    const beamBotR = Math.min(width, wx + ww - 22 * winScale);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    // Cut out the bright window pane itself
+    ctx.rect(wx - 4, wy - 4, ww + 8, wh + 8);
+    // Cut out the full angled light shaft spilling from the window onto the room/bed
+    ctx.moveTo(beamTopL, wy);
+    ctx.lineTo(beamTopR, wy);
+    ctx.lineTo(beamTopR, wy + wh);
+    ctx.lineTo(beamBotR, m.floorY);
+    ctx.lineTo(beamBotL, m.floorY);
+    ctx.closePath();
+    ctx.fillStyle = `rgba(0, 0, 0, ${dimAlpha})`;
+    ctx.fill("evenodd");
+
+    // Soft warm-twilight Chaya Kada streetlamp + moonlight wash inside the window beam
+    const shaftGrad = ctx.createLinearGradient(wx + ww * 0.5, wy, beamBotL + (beamBotR - beamBotL) * 0.4, m.floorY);
+    shaftGrad.addColorStop(0, `rgba(255, 224, 168, ${0.26 * chayaDimLevel * flickerMod})`);
+    shaftGrad.addColorStop(0.55, `rgba(255, 206, 145, ${0.12 * chayaDimLevel * flickerMod})`);
+    shaftGrad.addColorStop(1, "rgba(255, 206, 145, 0)");
+    ctx.fillStyle = shaftGrad;
+    ctx.beginPath();
+    ctx.moveTo(beamTopL, wy);
+    ctx.lineTo(beamTopR, wy);
+    ctx.lineTo(beamTopR, wy + wh);
+    ctx.lineTo(beamBotR, m.floorY);
+    ctx.lineTo(beamBotL, m.floorY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle soft glow halo right around the window frame
+    const winHalo = ctx.createRadialGradient(wx + ww * 0.5, wy + wh * 0.5, ww * 0.2, wx + ww * 0.5, wy + wh * 0.5, ww * 1.65);
+    winHalo.addColorStop(0, `rgba(255, 232, 184, ${0.22 * chayaDimLevel * flickerMod})`);
+    winHalo.addColorStop(1, "rgba(255, 232, 184, 0)");
+    ctx.fillStyle = winHalo;
+    ctx.beginPath();
+    ctx.arc(wx + ww * 0.5, wy + wh * 0.5, ww * 1.65, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawThemeChallengeFX(m) {
+    const th = getCurrentTheme();
+    if (!th || !running) return;
+
+    // Theme 1 (Hostel Night): cute subtle swirling breeze ribbons under the ceiling fan
+    if (th.fanBreeze) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(186, 230, 253, 0.22)";
+      ctx.lineWidth = 1.6;
+      for (let i = 0; i < 3; i++) {
+        const yB = Math.max(105, height * 0.2 + i * 54);
+        const shift = ((elapsed * 65 + i * 190) % (width + 160)) - 80;
+        ctx.beginPath();
+        ctx.moveTo(shift - 36, yB);
+        ctx.quadraticCurveTo(shift, yB + Math.sin(elapsed * 3 + i) * 10, shift + 42, yB - 4);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Theme 3 (PG Late-Night Grind): RGB gaming strip glare + cyan/magenta ghost afterimages!
+    if (th.rgbGlare) {
+      const pulse = 0.5 + 0.5 * Math.sin(rgbPulsePhase);
+      if (pulse > 0.65) {
+        ctx.save();
+        const isCyan = Math.sin(rgbPulsePhase * 0.5) >= 0;
+        ctx.fillStyle = isCyan
+          ? `rgba(34, 211, 238, ${(pulse - 0.65) * 0.34})`
+          : `rgba(232, 121, 249, ${(pulse - 0.65) * 0.34})`;
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+      }
+      for (const tr of rgbTrail) {
+        const a = Math.max(0, (tr.life / 0.34) * 0.36);
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.fillStyle = tr.seed % 2 === 0 ? "#22d3ee" : "#e879f9";
+        ctx.beginPath();
+        ctx.ellipse(tr.x - tr.dir * 6, tr.y, tr.r * 0.9, tr.r * 0.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // Theme 6 (Ernakulam Rain Storm): slanted monsoon wind-surge sheets + subtle Kochi Metro neon flash!
+    if (th.stormTurbulence && stormGustActive > 0.08) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(186, 230, 253, ${0.42 * stormGustActive})`;
+      ctx.lineWidth = 2.0;
+      for (let i = 0; i < 24; i++) {
+        const rx = ((i * 83 + elapsed * 420 * stormGustDir) % (width + 140) + (width + 140)) % (width + 140) - 70;
+        const ry = (i * 91 + elapsed * 240) % height;
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx + stormGustDir * 52, ry + 14);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Theme 5 (Exam Week 3 AM): sleepy drooping eyelids briefly blinking shut!
+    if (th.sleepyBlink && sleepyClose > 0.02 && !isPowerCutActive() && !activeEncounterPowers.flash) {
+      const lidH = (height * 0.52) * sleepyClose;
+      ctx.save();
+      ctx.fillStyle = `rgba(6, 5, 10, ${Math.min(0.98, 0.4 + sleepyClose * 0.58)})`;
+      // Top eyelid curving downward
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(width, 0);
+      ctx.lineTo(width, lidH * 0.85);
+      ctx.quadraticCurveTo(width * 0.5, lidH * 1.18, 0, lidH * 0.85);
+      ctx.closePath();
+      ctx.fill();
+      // Bottom eyelid curving upward
+      ctx.beginPath();
+      ctx.moveTo(0, height);
+      ctx.lineTo(width, height);
+      ctx.lineTo(width, height - lidH * 0.85);
+      ctx.quadraticCurveTo(width * 0.5, height - lidH * 1.18, 0, height - lidH * 0.85);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawPowerCutOverlay(m) {
+    drawThemeChallengeFX(m);
+    if (!isPowerCutActive() || !running) {
+      drawWindowOnlyLightOverlay(m);
+      return;
+    }
+    const tip = getBumpTip(m);
+    const coneLen = Math.max(width, height) * 1.3;
+    const halfSpread = 0.21;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    // Cut out focused flashlight cone pointing along aimAngle!
+    ctx.moveTo(tip.x, tip.y);
+    ctx.arc(tip.x, tip.y, coneLen, aimAngle - halfSpread, aimAngle + halfSpread, false);
+    ctx.closePath();
+    // Near pitch-black darkness outside the flashlight beam (true KSEB blackout challenge!)
+    ctx.fillStyle = "rgba(2, 4, 12, 0.965)";
+    ctx.fill("evenodd");
+
+    // Soft glowing warm flashlight beam inside cone
+    const beam = ctx.createRadialGradient(tip.x, tip.y, 12, tip.x, tip.y, coneLen * 0.72);
+    beam.addColorStop(0, "rgba(255, 248, 200, 0.24)");
+    beam.addColorStop(1, "rgba(255, 248, 200, 0)");
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(tip.x, tip.y);
+    ctx.arc(tip.x, tip.y, coneLen, aimAngle - halfSpread, aimAngle + halfSpread, false);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    // Glowing enemy eyes ON TOP of darkness so player can predict & track position!
+    for (const mq of mosquitoes) {
+      const eyeColor =
+        mq.bossKind === "zombie"
+          ? "#a3e635"
+          : mq.bossKind === "ghost"
+          ? "#38bdf8"
+          : mq.bossKind === "bat" || mq.bossKind === "bat_king"
+          ? "#fde047"
+          : "#ff4d5a";
+      const glowColor =
+        mq.bossKind === "zombie"
+          ? "rgba(163, 230, 53, 0.35)"
+          : mq.bossKind === "ghost"
+          ? "rgba(56, 189, 248, 0.35)"
+          : mq.bossKind === "bat" || mq.bossKind === "bat_king"
+          ? "rgba(253, 224, 71, 0.38)"
+          : "rgba(255, 77, 90, 0.38)";
+      const ex = mq.x + mq.dir * Math.max(4, mq.r * 0.22);
+      const ey = mq.y - Math.max(1, mq.r * 0.08);
+      const pulse = 1 + 0.18 * Math.sin(elapsed * 14 + mq.seed);
+      ctx.save();
+      ctx.fillStyle = glowColor;
+      ctx.beginPath();
+      ctx.arc(ex, ey, 11 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = eyeColor;
+      ctx.beginPath();
+      ctx.arc(ex, ey, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawDeadMosquito(b) {
+    // Draw the ACTUAL hand-drawn mosquito knocked out upside-down (wings, legs, striped abdomen, proboscis, X eye!)
+    ctx.save();
+    ctx.globalAlpha = b.alpha == null ? 1 : b.alpha;
+    ctx.translate(b.x, b.y);
+    ctx.rotate(b.rot || 0);
+    ctx.scale((b.dir || 1), -1); // knocked-out upside down!
+    const s = (b.r || 22) / 22;
+
+    // Limp wings
+    setInk("#2d62a3", 1.7);
+    ctx.fillStyle = "rgba(220, 236, 255, 0.48)";
+    wobbleEllipse(-4 * s, -11 * s, 13 * s, 5.5 * s, (b.seed || 1) + 1, 0.7, 10, -0.35);
+    ctx.fill();
+    ctx.stroke();
+
+    // Curled legs sticking up
+    setInk("#1e2329", 1.8);
+    wobbleQuad(-4 * s, 4 * s, -10 * s, 14 * s, -15 * s, 17 * s, (b.seed || 1) + 3, 0.6, 5);
+    wobbleQuad(1 * s, 5 * s, 0, 15 * s, -4 * s, 19 * s, (b.seed || 1) + 4, 0.6, 5);
+    wobbleQuad(5 * s, 4 * s, 9 * s, 13 * s, 13 * s, 15 * s, (b.seed || 1) + 5, 0.6, 5);
+
+    // Striped abdomen (matches variant colors!)
+    ctx.fillStyle = b.variant === "fat" ? "#475569" : b.variant === "sprinter" ? "#cffafe" : "#fffdf6";
+    wobbleEllipse(-12 * s, 3 * s, (b.variant === "fat" ? 15 : 12) * s, (b.variant === "fat" ? 9.5 : 6.5) * s, (b.seed || 1) + 6, 0.8, 12, -0.18);
+    ctx.fill();
+    setInk("#1e2329", 2.1);
+    ctx.stroke();
+    setInk("#1e2329", 1.6);
+    wobbleLine(-10 * s, -2 * s, -12 * s, 8 * s, (b.seed || 1) + 7, 0.35);
+    wobbleLine(-16 * s, -1 * s, -17 * s, 7 * s, (b.seed || 1) + 8, 0.35);
+
+    // Head
+    ctx.fillStyle = "#fffdf6";
+    wobbleEllipse(2 * s, 0, 8 * s, 7 * s, (b.seed || 1) + 9, 0.6, 12);
+    ctx.fill();
+    setInk("#1e2329", 2.1);
+    ctx.stroke();
+
+    // Pointy proboscis
+    setInk("#d93b48", 1.9);
+    wobbleLine(10 * s, 1 * s, 21 * s, 4 * s, (b.seed || 1) + 10, 0.4);
+
+    // X dead eye
+    setInk("#d93b48", 2.0);
+    ctx.beginPath();
+    ctx.moveTo(2.5 * s, -4.5 * s); ctx.lineTo(7.5 * s, 0.5 * s);
+    ctx.moveTo(7.5 * s, -4.5 * s); ctx.lineTo(2.5 * s, 0.5 * s);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawBossTrophyOnFloor(tr) {
+    if (!tr) return;
+    ctx.save();
+    const vp = tr.vanishing ? tr.vanishProgress : 0;
+    const alpha = Math.max(0, 1 - vp);
+    ctx.globalAlpha = alpha;
+    // Unique vanish transformation per monster type!
+    let tx = tr.x;
+    let ty = tr.y;
+    let scX = 1;
+    let scY = 1;
+    if (tr.vanishing) {
+      if (tr.bossKind === "zombie") {
+        ty += vp * 18;
+        scX = 1 + vp * 0.45;
+        scY = Math.max(0.1, 1 - vp * 0.9);
+      } else if (tr.bossKind === "ghost") {
+        ty -= vp * 52;
+        scX = 1 + Math.sin(vp * 18) * 0.08;
+      } else if (tr.bossKind === "swarm") {
+        scX = 1 + vp * 0.6;
+        scY = 1 - vp * 0.4;
+      } else {
+        ty -= vp * 34;
+        scX = Math.max(0.2, 1 - vp * 0.7);
+        scY = Math.max(0.2, 1 - vp * 0.7);
+      }
+    }
+    ctx.translate(tx, ty);
+    ctx.scale(scX, scY);
+    ctx.rotate(tr.rot || 0);
+    ctx.scale(1, -1); // knocked out upside-down on the floor!
+    const s = (tr.r || 32) / 24;
+    const kind = tr.bossKind || "bat_king";
+
+    if (kind === "bat" || kind === "bat_king") {
+      // Real knocked-out Vampire Bat / Vampire King artwork!
+      const isKing = kind === "bat_king";
+      ctx.fillStyle = isKing ? "#450a0a" : "#2e1065";
+      setInk(isKing ? "#ffd338" : "#c084fc", 2.2);
+      ctx.beginPath();
+      ctx.moveTo(0, -2 * s);
+      ctx.quadraticCurveTo(-18 * s, -22 * s, -36 * s, -6 * s);
+      ctx.quadraticCurveTo(-22 * s, 8 * s, -12 * s, 6 * s);
+      ctx.quadraticCurveTo(-8 * s, 12 * s, 0, 8 * s);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      // Right limp wing
+      ctx.beginPath();
+      ctx.moveTo(4 * s, 0);
+      ctx.quadraticCurveTo(22 * s, -20 * s, 32 * s, -4 * s);
+      ctx.quadraticCurveTo(20 * s, 8 * s, 10 * s, 6 * s);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      // Body & ears
+      ctx.fillStyle = isKing ? "#7f1d1d" : "#3b0764";
+      wobbleEllipse(2 * s, 2 * s, 12 * s, 13 * s, tr.seed + 1, 0.7, 12);
+      ctx.fill(); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-4 * s, -9 * s); ctx.lineTo(-9 * s, -20 * s); ctx.lineTo(2 * s, -11 * s);
+      ctx.moveTo(5 * s, -10 * s); ctx.lineTo(12 * s, -21 * s); ctx.lineTo(12 * s, -8 * s);
+      ctx.fill(); ctx.stroke();
+      if (isKing) {
+        ctx.fillStyle = "#ffd338";
+        ctx.beginPath();
+        ctx.moveTo(-6 * s, -12 * s); ctx.lineTo(-7 * s, -24 * s); ctx.lineTo(0, -18 * s);
+        ctx.lineTo(4 * s, -26 * s); ctx.lineTo(9 * s, -18 * s); ctx.lineTo(12 * s, -12 * s);
+        ctx.closePath(); ctx.fill(); setInk("#7a4a00", 1.5); ctx.stroke();
+      }
+      // White fangs
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath(); ctx.moveTo(4 * s, 6 * s); ctx.lineTo(6 * s, 12 * s); ctx.lineTo(8 * s, 6 * s); ctx.fill();
+      // X eyes
+      setInk("#fde047", 2.2);
+      ctx.beginPath();
+      ctx.moveTo(3 * s, -5 * s); ctx.lineTo(9 * s, 1 * s);
+      ctx.moveTo(9 * s, -5 * s); ctx.lineTo(3 * s, 1 * s);
+      ctx.stroke();
+    } else if (kind === "zombie") {
+      // Real knocked-out Zombie Mosquito artwork!
+      ctx.fillStyle = "rgba(134, 239, 172, 0.5)";
+      setInk("#166534", 2.1);
+      wobbleEllipse(-5 * s, -13 * s, 15 * s, 6.5 * s, tr.seed + 1, 1.0, 10, -0.35);
+      ctx.fill(); ctx.stroke();
+      setInk("#1a2e05", 1.9);
+      wobbleQuad(-4 * s, 4 * s, -12 * s, 15 * s, -18 * s, 19 * s, tr.seed + 3, 0.7, 5);
+      wobbleQuad(2 * s, 5 * s, -1 * s, 16 * s, -6 * s, 21 * s, tr.seed + 4, 0.7, 5);
+      ctx.fillStyle = "#4d7c0f";
+      wobbleEllipse(-12 * s, 3 * s, 14 * s, 8 * s, tr.seed + 6, 1.0, 12, -0.15);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#65a30d";
+      wobbleEllipse(3 * s, 0, 9.5 * s, 8 * s, tr.seed + 9, 0.8, 12);
+      ctx.fill(); ctx.stroke();
+      setInk("#84cc16", 2.2);
+      wobbleLine(11 * s, 1 * s, 24 * s, 5 * s, tr.seed + 10, 0.4);
+      setInk("#bef264", 2.2);
+      ctx.beginPath();
+      ctx.moveTo(3 * s, -5 * s); ctx.lineTo(9 * s, 1 * s);
+      ctx.moveTo(9 * s, -5 * s); ctx.lineTo(3 * s, 1 * s);
+      ctx.stroke();
+    } else if (kind === "ghost") {
+      // Real knocked-out Phantom Ghost Moth artwork!
+      ctx.fillStyle = "#e0f2fe";
+      setInk("#38bdf8", 2.2);
+      wobbleEllipse(-8 * s, -10 * s, 18 * s, 8 * s, tr.seed + 1, 1.0, 12, -0.35);
+      ctx.fill(); ctx.stroke();
+      wobbleEllipse(8 * s, -8 * s, 14 * s, 7 * s, tr.seed + 3, 1.0, 12, 0.35);
+      ctx.fill(); ctx.stroke();
+      wobbleEllipse(2 * s, 2 * s, 13 * s, 10 * s, tr.seed + 2, 1.0, 14);
+      ctx.fill(); ctx.stroke();
+      setInk("#0284c7", 2.2);
+      ctx.beginPath();
+      ctx.moveTo(3 * s, -4 * s); ctx.lineTo(9 * s, 2 * s);
+      ctx.moveTo(9 * s, -4 * s); ctx.lineTo(3 * s, 2 * s);
+      ctx.stroke();
+    } else {
+      // Real knocked-out Swarm Boss Leader Mosquito with golden crown!
+      setInk("#ffd338", 2.1);
+      ctx.fillStyle = "rgba(255, 224, 140, 0.42)";
+      wobbleEllipse(-4 * s, -12 * s, 15 * s, 6.5 * s, tr.seed + 1, 0.9, 10, -0.35);
+      ctx.fill(); ctx.stroke();
+      setInk("#1e2329", 2.0);
+      wobbleQuad(-4 * s, 4 * s, -12 * s, 15 * s, -18 * s, 20 * s, tr.seed + 3, 0.7, 5);
+      wobbleQuad(1 * s, 5 * s, -2 * s, 16 * s, -6 * s, 21 * s, tr.seed + 4, 0.7, 5);
+      wobbleQuad(5 * s, 4 * s, 10 * s, 14 * s, 12 * s, 18 * s, tr.seed + 5, 0.7, 5);
+      ctx.fillStyle = "#7f1d1d";
+      wobbleEllipse(-12 * s, 3 * s, 13 * s, 7.5 * s, tr.seed + 6, 0.9, 12, -0.18);
+      ctx.fill(); setInk("#ffd338", 2.3); ctx.stroke();
+      ctx.fillStyle = "#991b1b";
+      wobbleEllipse(2 * s, 0, 8.5 * s, 7.5 * s, tr.seed + 9, 0.7, 12);
+      ctx.fill(); ctx.stroke();
+      // Proboscis
+      setInk("#d93b48", 2.2);
+      wobbleLine(10 * s, 1 * s, 24 * s, 5 * s, tr.seed + 10, 0.4);
+      // Golden Crown
+      ctx.fillStyle = "#ffd338";
+      ctx.beginPath();
+      ctx.moveTo(-4 * s, -7 * s); ctx.lineTo(-5 * s, -17 * s); ctx.lineTo(0, -12 * s);
+      ctx.lineTo(3 * s, -19 * s); ctx.lineTo(6 * s, -12 * s); ctx.lineTo(10 * s, -16 * s); ctx.lineTo(8 * s, -7 * s);
+      ctx.closePath(); ctx.fill(); setInk("#7a4a00", 1.5); ctx.stroke();
+      // X eyes
+      setInk("#ffffff", 2.1);
+      ctx.beginPath();
+      ctx.moveTo(2 * s, -4 * s); ctx.lineTo(8 * s, 2 * s);
+      ctx.moveTo(8 * s, -4 * s); ctx.lineTo(2 * s, 2 * s);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawTrophyShelf(m) {
+    // Natural hand-drawn wooden wall shelf placed on the left wall above the headboard!
+    const sw = Math.min(186 * Math.max(0.82, m.scale), Math.max(138, width * 0.42));
+    const sx = Math.max(16, Math.min(width - sw - 16, width >= 600 ? Math.max(24, m.bedLeft - sw * 0.42) : 16));
+    const sy = Math.max(122, Math.min(m.mattressTop - 104 * m.scale, height * 0.52));
+    const plankH = 8.5 * Math.max(0.82, m.scale);
+
+    ctx.save();
+    // Subtle wall drop shadow
+    ctx.fillStyle = "rgba(0, 0, 0, 0.28)";
+    ctx.fillRect(sx + 4, sy + plankH, sw, 6);
+
+    // Metal L-brackets
+    setInk("rgba(220, 232, 248, 0.45)", 2.2);
+    ctx.beginPath();
+    ctx.moveTo(sx + sw * 0.18, sy + plankH);
+    ctx.lineTo(sx + sw * 0.18, sy + plankH + 11);
+    ctx.lineTo(sx + sw * 0.23, sy + plankH);
+    ctx.moveTo(sx + sw * 0.82, sy + plankH);
+    ctx.lineTo(sx + sw * 0.82, sy + plankH + 11);
+    ctx.lineTo(sx + sw * 0.77, sy + plankH);
+    ctx.stroke();
+
+    // Wooden plank
+    const wood = ctx.createLinearGradient(0, sy, 0, sy + plankH);
+    wood.addColorStop(0, "#9c6b3f");
+    wood.addColorStop(1, "#613e20");
+    ctx.fillStyle = wood;
+    ctx.fillRect(sx, sy, sw, plankH);
+    setInk("#1e2329", 2.0);
+    ctx.strokeRect(sx, sy, sw, plankH);
+    // Crisp top bevel highlight
+    ctx.fillStyle = "rgba(255, 228, 178, 0.32)";
+    ctx.fillRect(sx + 2, sy + 1, sw - 4, 2);
+
+    // Up to 4 permanent Boss Trophies arranged neatly on the shelf!
+    const slotCount = 4;
+    const step = sw / slotCount;
+    for (let i = 0; i < Math.min(4, shelfTrophies.length); i++) {
+      drawShelfTrophy(shelfTrophies[i], sx + step * (i + 0.5), sy, Math.max(0.8, m.scale));
+    }
+
+    ctx.restore();
+  }
+
+  function drawShelfTrophy(tr, cx, shelfTopY, sc) {
+    ctx.save();
+    ctx.translate(cx, shelfTopY);
+    const kind = tr.bossKind || "bat_king";
+    const cupTop = kind === "zombie" ? "#84cc16" : kind === "ghost" ? "#67e8f9" : kind === "bat" ? "#c084fc" : kind === "swarm" ? "#fde047" : "#ffd338";
+    const cupBot = kind === "zombie" ? "#3f6212" : kind === "ghost" ? "#0284c7" : kind === "bat" ? "#581c87" : kind === "swarm" ? "#b45309" : "#b91c1c";
+    const trim = kind === "ghost" ? "#e0f2fe" : kind === "zombie" ? "#ecfccb" : "#fff7d1";
+
+    // Soft warm trophy shimmer glow behind cup
+    const g = ctx.createRadialGradient(0, -18 * sc, 2, 0, -18 * sc, 18 * sc);
+    g.addColorStop(0, "rgba(255, 232, 140, 0.36)");
+    g.addColorStop(1, "rgba(255, 232, 140, 0)");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, -18 * sc, 18 * sc, 0, Math.PI * 2); ctx.fill();
+
+    // Stepped wooden pedestal base + plaque
+    ctx.fillStyle = "#3b2313";
+    ctx.fillRect(-10 * sc, -5 * sc, 20 * sc, 5 * sc);
+    setInk("#1e2329", 1.5);
+    ctx.strokeRect(-10 * sc, -5 * sc, 20 * sc, 5 * sc);
+    ctx.fillStyle = "#fde047";
+    ctx.fillRect(-7.5 * sc, -4.2 * sc, 15 * sc, 3.4 * sc);
+
+    // Stem
+    ctx.fillStyle = cupTop;
+    ctx.fillRect(-2.5 * sc, -13 * sc, 5 * sc, 8 * sc);
+    ctx.strokeRect(-2.5 * sc, -13 * sc, 5 * sc, 8 * sc);
+
+    // Curved twin trophy handles
+    setInk(cupTop, 2.2 * sc);
+    ctx.beginPath();
+    ctx.arc(-9.5 * sc, -21 * sc, 5 * sc, Math.PI * 0.5, Math.PI * 1.65);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(9.5 * sc, -21 * sc, 5 * sc, -Math.PI * 0.65, Math.PI * 0.5);
+    ctx.stroke();
+
+    // Sculpted metallic chalice cup
+    const cg = ctx.createLinearGradient(-9 * sc, -30 * sc, 9 * sc, -12 * sc);
+    cg.addColorStop(0, trim);
+    cg.addColorStop(0.35, cupTop);
+    cg.addColorStop(1, cupBot);
+    ctx.fillStyle = cg;
+    ctx.beginPath();
+    ctx.moveTo(-10 * sc, -29 * sc);
+    ctx.lineTo(10 * sc, -29 * sc);
+    ctx.quadraticCurveTo(9 * sc, -13 * sc, 0, -12 * sc);
+    ctx.quadraticCurveTo(-9 * sc, -13 * sc, -10 * sc, -29 * sc);
+    ctx.closePath();
+    ctx.fill();
+    setInk("#1e2329", 1.7);
+    ctx.stroke();
+
+    // Glossy white highlight stripe on cup
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.65)";
+    ctx.lineWidth = 1.6 * sc;
+    ctx.beginPath();
+    ctx.moveTo(-5.5 * sc, -26.5 * sc);
+    ctx.quadraticCurveTo(-5 * sc, -19 * sc, -2.5 * sc, -15 * sc);
+    ctx.stroke();
+
+    // Tiny themed monster emblem crown atop cup!
+    if (kind === "bat_king" || kind === "swarm") {
+      ctx.fillStyle = "#ffd338";
+      ctx.beginPath();
+      ctx.moveTo(-5 * sc, -29 * sc); ctx.lineTo(-5.5 * sc, -35 * sc); ctx.lineTo(-1.8 * sc, -31.5 * sc);
+      ctx.lineTo(0, -37 * sc); ctx.lineTo(1.8 * sc, -31.5 * sc); ctx.lineTo(5.5 * sc, -35 * sc); ctx.lineTo(5 * sc, -29 * sc);
+      ctx.closePath(); ctx.fill(); setInk("#7a4a00", 1.1); ctx.stroke();
+    } else if (kind === "zombie") {
+      ctx.fillStyle = "#bef264";
+      ctx.beginPath(); ctx.arc(0, -32.5 * sc, 4 * sc, 0, Math.PI * 2); ctx.fill(); setInk("#1a2e05", 1.1); ctx.stroke();
+    } else if (kind === "ghost") {
+      ctx.fillStyle = "#e0f2fe";
+      ctx.beginPath(); ctx.arc(0, -33 * sc, 4 * sc, 0, Math.PI * 2); ctx.fill(); setInk("#0284c7", 1.1); ctx.stroke();
+    } else {
+      // Vampire bat wings emblem
+      ctx.fillStyle = "#7e22ce";
+      ctx.beginPath(); ctx.moveTo(-7 * sc, -32 * sc); ctx.lineTo(0, -29 * sc); ctx.lineTo(7 * sc, -32 * sc); ctx.lineTo(3 * sc, -35 * sc); ctx.lineTo(0, -32 * sc); ctx.lineTo(-3 * sc, -35 * sc); ctx.closePath(); ctx.fill();
+    }
+
+    // Engraved level label on plaque (L5, L10, L15...)
+    ctx.font = `900 ${Math.round(7.5 * sc)}px "Nunito", system-ui, sans-serif`;
+    ctx.fillStyle = "#1e2329";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`L${tr.level}`, 0, -2.5 * sc);
+    ctx.restore();
+  }
+
   function render() {
     ctx.clearRect(0, 0, width, height);
+    drawThemeBackdrop();
 
     // Subtle hit-flash tint
     if (hitFlash > 0) {
@@ -2964,20 +4941,35 @@
 
     const m = getSceneMetrics();
     drawRoomDoodles(m);
+    drawTrophyShelf(m);
     drawAimGuide(m);
     drawBedAndStickman(m);
     for (const ft of floorTissues) {
+      ctx.save();
+      ctx.globalAlpha = ft.alpha == null ? 1 : ft.alpha;
       drawCrumpledTissue(ft.x, ft.y, ft.r, ft.rot, ft.seed, true);
+      ctx.restore();
     }
-    drawApproachCue(m);
+    for (const fb of floorBodies) {
+      drawDeadMosquito(fb);
+    }
+    if (floorBossTrophy) {
+      drawBossTrophyOnFloor(floorBossTrophy);
+    }
     drawProjectiles();
     for (const mq of mosquitoes) {
       drawMosquito(mq);
+    }
+    for (const fb of fallingBodies) {
+      drawDeadMosquito(fb);
     }
     drawSplatsAndEffects();
     for (const tt of flyingTissues) {
       drawCrumpledTissue(tt.x, tt.y, tt.r, tt.rot, tt.seed);
     }
+    drawPowerCutOverlay(m);
+    // Buzz direction wave cue drawn ON TOP of darkness so you always see where the buzz comes from!
+    drawApproachCue(m);
   }
 
   function loop(ts) {
@@ -3101,6 +5093,11 @@
     const loginOpen = playerLoginModal && !playerLoginModal.hidden;
     const lbOpen = leaderboardModal && !leaderboardModal.hidden;
     const pdOpen = playerDetailModal && !playerDetailModal.hidden;
+    const ntOpen = notifModal && !notifModal.hidden;
+    if (ev.code === "Escape" && ntOpen) {
+      notifModal.hidden = true;
+      return;
+    }
     if (ev.code === "Escape" && pdOpen) {
       closePlayerDetail();
       return;
@@ -3109,11 +5106,19 @@
       closeLeaderboard();
       return;
     }
-    if (adminOpen || loginOpen || lbOpen || pdOpen || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (adminOpen || loginOpen || lbOpen || pdOpen || ntOpen || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (ev.code === "Space" && running) {
       ev.preventDefault();
       if (ev.repeat) return;
       fireShot();
+    } else if (ev.key === "1" && running) {
+      triggerPower("slow");
+    } else if (ev.key === "2" && running) {
+      triggerPower("magnet");
+    } else if (ev.key === "3" && running) {
+      triggerPower("flash");
+    } else if (ev.key === "4" && running) {
+      triggerPower("zap");
     } else if (ev.code === "Enter" && !running) {
       startGame();
     } else if (ev.code === "Escape" && running) {
@@ -3220,6 +5225,7 @@
     if (currentPlayer) {
       if (playerNameText) playerNameText.textContent = currentPlayer.username;
       if (playerChip) playerChip.hidden = false;
+      if (adminQuickBtn) adminQuickBtn.hidden = !isAdminPlayer();
       best = typeof currentPlayer.bestScore === "number" ? currentPlayer.bestScore : 0;
       localStorage.setItem(STORAGE_KEY, String(best));
 
@@ -3248,11 +5254,15 @@
       if (playerLoginModal) playerLoginModal.hidden = true;
       renderIdleOverlayFromProgress();
       updateHud();
+      syncRankAndAnnouncements();
+      startRankSyncLoop();
     } else {
       resetInMemoryProgress();
       best = 0;
+      myLiveRank = null;
       if (playerChip) playerChip.hidden = true;
-      renderIdleOverlayFromProgress();
+      if (adminQuickBtn) adminQuickBtn.hidden = true;
+      updateStageMetaHud();
       updateHud();
       if (playerLoginModal) {
         playerLoginModal.hidden = false;
@@ -3328,16 +5338,127 @@
     });
   }
 
+  function renderProfileAvatar() {
+    const av = currentPlayer && currentPlayer.avatar ? String(currentPlayer.avatar) : "";
+    if (profileAvatarImg && profileAvatarFallback) {
+      if (av) {
+        profileAvatarImg.src = av;
+        profileAvatarImg.hidden = false;
+        profileAvatarFallback.hidden = true;
+      } else {
+        profileAvatarImg.hidden = true;
+        profileAvatarFallback.hidden = false;
+      }
+    }
+  }
+
+  function resizeAvatarFileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Could not read image."));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error("Unsupported image format."));
+        img.onload = () => {
+          const c = document.createElement("canvas");
+          c.width = 128;
+          c.height = 128;
+          const g = c.getContext("2d");
+          const side = Math.min(img.width, img.height);
+          const sx = (img.width - side) * 0.5;
+          const sy = (img.height - side) * 0.5;
+          g.drawImage(img, sx, sy, side, side, 0, 0, 128, 128);
+          resolve(c.toDataURL("image/jpeg", 0.82));
+        };
+        img.src = String(reader.result || "");
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function savePlayerAvatar(dataUrl) {
+    try {
+      const res = window.GoonAPI?.request
+        ? await window.GoonAPI.request("/api/player/avatar", {
+            method: "POST",
+            body: JSON.stringify({ dataUrl }),
+          })
+        : await (await fetch("/api/player/avatar", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dataUrl }),
+          })).json();
+      if (currentPlayer) currentPlayer.avatar = res.avatar || null;
+      renderProfileAvatar();
+      updateStageMetaHud();
+      showPlayerNotice(dataUrl ? "Profile photo updated!" : "Profile photo reset.", 2000);
+    } catch (err) {
+      showPlayerNotice(`Could not save photo: ${err.message}`, 3000);
+    }
+  }
+
+  profileAvatarPickBtn?.addEventListener("click", () => profileAvatarInput?.click());
+  profileAvatarInput?.addEventListener("change", async () => {
+    const file = profileAvatarInput.files && profileAvatarInput.files[0];
+    if (!file) return;
+    try {
+      const dataUrl = await resizeAvatarFileToDataUrl(file);
+      await savePlayerAvatar(dataUrl);
+    } catch (err) {
+      showPlayerNotice(err.message, 3000);
+    } finally {
+      profileAvatarInput.value = "";
+    }
+  });
+  profileAvatarResetBtn?.addEventListener("click", () => savePlayerAvatar(""));
+
   function openProfileModal() {
     if (!currentPlayer || !playerProfileModal) return;
+    renderProfileAvatar();
     if (profileNameVal) profileNameVal.textContent = currentPlayer.username;
     if (profileRoleVal) profileRoleVal.textContent = currentPlayer.role === "admin" ? "Admin Account" : "Player Account";
     if (profileBestVal) profileBestVal.textContent = String(best);
+
+    const totalLevels = 30;
+    const savedLvl = savedProgress ? Math.max(1, Number(savedProgress.level) || 1) : 1;
+    const completedCount = Math.min(
+      totalLevels,
+      Math.max(
+        Number(currentPlayer.highestLevel) || 0,
+        savedProgress ? Math.max(0, savedLvl - (savedProgress.inProgress ? 1 : 1)) : 0
+      )
+    );
+    const leftCount = Math.max(0, totalLevels - completedCount);
+    if (profileDoneVal) profileDoneVal.textContent = `${completedCount} / ${totalLevels}`;
+    if (profileLeftVal) profileLeftVal.textContent = String(leftCount);
+
     if (profileProgressVal) {
       profileProgressVal.textContent = savedProgress
-        ? `Saved Progress: Level ${savedProgress.level}${savedProgress.inProgress && savedProgress.levelHits > 0 ? ` (${savedProgress.levelHits}/${getTargetForLevel(savedProgress.level)})` : ""}`
+        ? `Saved Progress: Level ${savedLvl}${savedProgress.inProgress && savedProgress.levelHits > 0 ? ` (${savedProgress.levelHits}/${getTargetForLevel(savedLvl)})` : ""}`
         : "Saved Progress: Level 1";
     }
+
+    if (profileLevelsList) {
+      profileLevelsList.innerHTML = "";
+      const gl = getLevelsApi();
+      for (let i = 1; i <= totalLevels; i++) {
+        const bp = gl ? gl.getLevelBlueprint(i) : { theme: { name: `Level ${i}`, icon: "🎯" }, boss: i % 5 === 0 };
+        const row = document.createElement("div");
+        const state = i <= completedCount ? "done" : i === completedCount + 1 ? "current" : "locked";
+        row.className = `profile-lvl-row ${state}`;
+        const leftTxt = document.createElement("span");
+        leftTxt.textContent = bp.boss
+          ? `Lvl ${i} • ${bp.theme.icon} ${bp.bossName || bp.name || "BOSS"}`
+          : `Lvl ${i} • ${bp.theme.icon} ${bp.name || bp.theme.name}`;
+        const rightTxt = document.createElement("span");
+        rightTxt.textContent = state === "done" ? "✅ Done" : state === "current" ? "▶ Next" : "🔒";
+        row.appendChild(leftTxt);
+        row.appendChild(rightTxt);
+        profileLevelsList.appendChild(row);
+      }
+    }
+
     playerProfileModal.hidden = false;
   }
 
@@ -3602,6 +5723,13 @@
         const nameTxt = document.createElement("span");
         nameTxt.className = "lb-name-txt";
         nameTxt.textContent = entry.username; // safe textContent for arbitrary slang/characters
+        if (entry.avatar) {
+          const avImg = document.createElement("img");
+          avImg.src = entry.avatar;
+          avImg.alt = "";
+          avImg.className = "lb-row-avatar";
+          nameBtn.appendChild(avImg);
+        }
         nameBtn.appendChild(nameTxt);
         nameBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
@@ -3613,6 +5741,14 @@
           you.className = "lb-you-pill";
           you.textContent = "YOU";
           nameEl.appendChild(you);
+        }
+        const flair = getLevelsApi()?.RANK_FLAIR?.[entry.rank || slot];
+        if (flair) {
+          const rTag = document.createElement("span");
+          rTag.className = `lb-rank-tag ${flair.tagClass}`;
+          rTag.textContent = `${flair.icon} ${flair.title}`;
+          rTag.title = flair.tagline;
+          nameEl.appendChild(rTag);
         }
 
         const lvlEl = document.createElement("span");
@@ -3675,6 +5811,7 @@
     if (!leaderboardModal) return;
     leaderboardModal.hidden = false;
     renderLeaderboard();
+    syncRankAndAnnouncements();
   }
 
   function closeLeaderboard() {
@@ -3695,11 +5832,232 @@
     if (ev.target === playerDetailModal) closePlayerDetail();
   });
 
+  function showOvertakeToast(message) {
+    if (!overtakeToast || !overtakeToastText || !message) return;
+    overtakeToastText.textContent = message; // safe textContent for arbitrary nicknames!
+    overtakeToast.hidden = false;
+    clearTimeout(overtakeToastTimer);
+    overtakeToastTimer = setTimeout(() => {
+      if (overtakeToast) overtakeToast.hidden = true;
+    }, 7500);
+  }
+
+  overtakeToastClose?.addEventListener("click", () => {
+    if (overtakeToast) overtakeToast.hidden = true;
+  });
+
+  function loadSeenAnnIds() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(SEEN_ANN_KEY) || "[]");
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch (_) {
+      return new Set();
+    }
+  }
+
+  function saveSeenAnnIds(setObj) {
+    try {
+      localStorage.setItem(SEEN_ANN_KEY, JSON.stringify(Array.from(setObj).slice(-40)));
+    } catch (_) {}
+  }
+
+  async function syncRankAndAnnouncements() {
+    try {
+      const data = window.GoonAPI?.request
+        ? await window.GoonAPI.request("/api/leaderboard", { method: "GET" })
+        : await (await fetch("/api/leaderboard", { cache: "no-store" })).json();
+
+      // Update live Top-3 rank (instantly removes crown/accessories if overtaken!)
+      const prevRank = myLiveRank;
+      const myRank = data && data.myEntry && data.myEntry.rank >= 1 && data.myEntry.rank <= 3
+        ? data.myEntry.rank
+        : null;
+      myLiveRank = isAdminPlayer() ? null : myRank;
+      if (prevRank !== myLiveRank) {
+        updateStageMetaHud();
+      }
+
+      // Broadcast any new global overtake announcements ONCE live + store all for Notifications bell!
+      const anns = Array.isArray(data && data.announcements) ? data.announcements : [];
+      cachedAnnouncements = anns;
+      const seen = loadSeenAnnIds();
+      const unreadCount = anns.filter((a) => a && a.id && !seen.has(a.id)).length;
+      if (notifBadge) {
+        notifBadge.textContent = String(unreadCount > 9 ? "9+" : unreadCount);
+        notifBadge.hidden = unreadCount <= 0;
+      }
+      if (hudMenuDot) hudMenuDot.hidden = unreadCount <= 0;
+      if (anns.length > 0 && document.visibilityState === "visible") {
+        const isFirstLoad = seen.size === 0;
+        const fresh = anns.filter((a) => a && a.id && !seen.has(a.id));
+        if (fresh.length > 0 && (!isFirstLoad || (Math.floor(Date.now() / 1000) - (fresh[0].at || 0) < 300))) {
+          // Only show live toast immediately to players currently online/visible; keep unread in Notifications!
+          showOvertakeToast(fresh[0].message);
+          seen.add(fresh[0].id);
+          saveSeenAnnIds(seen);
+          const rem = anns.filter((a) => a && a.id && !seen.has(a.id)).length;
+          if (notifBadge) {
+            notifBadge.textContent = String(rem > 9 ? "9+" : rem);
+            notifBadge.hidden = rem <= 0;
+          }
+          if (hudMenuDot) hudMenuDot.hidden = rem <= 0;
+        }
+      }
+    } catch (_) {}
+  }
+
+  function openNotificationsModal() {
+    if (!notifModal || !notifList) return;
+    notifList.innerHTML = "";
+    const seen = loadSeenAnnIds();
+    if (!cachedAnnouncements.length) {
+      const empty = document.createElement("p");
+      empty.className = "pd-empty-note";
+      empty.textContent = "No overtake announcements yet — beat someone in the Top 3 to make headlines!";
+      notifList.appendChild(empty);
+    } else {
+      cachedAnnouncements.forEach((a) => {
+        if (a && a.id) seen.add(a.id);
+        const card = document.createElement("div");
+        card.className = `notif-item${a.rank === 1 ? " rank-1" : ""}`;
+        const msg = document.createElement("span");
+        msg.textContent = a.message || "";
+        const tm = document.createElement("span");
+        tm.className = "notif-item-time";
+        tm.textContent = formatAttemptTime(a.at);
+        card.appendChild(msg);
+        card.appendChild(tm);
+        notifList.appendChild(card);
+      });
+      saveSeenAnnIds(seen);
+    }
+    if (notifBadge) notifBadge.hidden = true;
+    if (hudMenuDot) hudMenuDot.hidden = true;
+    notifModal.hidden = false;
+  }
+
+  function closeHudMenu() {
+    if (hudMenuPopover) hudMenuPopover.hidden = true;
+    if (hudMenuBtn) hudMenuBtn.setAttribute("aria-expanded", "false");
+  }
+
+  hudMenuBtn?.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    if (!hudMenuPopover) return;
+    const willOpen = hudMenuPopover.hidden;
+    hudMenuPopover.hidden = !willOpen;
+    hudMenuBtn.setAttribute("aria-expanded", String(willOpen));
+  });
+  document.addEventListener("click", (ev) => {
+    if (hudMenuPopover && !hudMenuPopover.hidden && !hudMenuPopover.contains(ev.target) && ev.target !== hudMenuBtn) {
+      closeHudMenu();
+    }
+  });
+
+  notifBtn?.addEventListener("click", () => {
+    closeHudMenu();
+    if (hudMenuDot) hudMenuDot.hidden = true;
+    syncRankAndAnnouncements().finally(openNotificationsModal);
+  });
+  notifCloseBtn?.addEventListener("click", () => {
+    if (notifModal) notifModal.hidden = true;
+  });
+  notifModal?.addEventListener("click", (ev) => {
+    if (ev.target === notifModal) notifModal.hidden = true;
+  });
+  adminQuickBtn?.addEventListener("click", () => {
+    closeHudMenu();
+    if (!isAdminPlayer()) return;
+    window.GoonAdmin?.openCheatsTab?.();
+  });
+
+  function startRankSyncLoop() {
+    if (rankSyncTimer) return;
+    rankSyncTimer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        syncRankAndAnnouncements();
+      }
+    }, 35000);
+  }
+
+  function getAdminCheatState() {
+    if (!isAdminPlayer()) return {};
+    return { ...adminCheats };
+  }
+
+  function execAdminCheat(rawCmd) {
+    if (!isAdminPlayer()) {
+      return { ok: false, error: "Cheats are strictly for admin testing." };
+    }
+    const parts = String(rawCmd || "").trim().toUpperCase().split(/\s+/);
+    const cmd = parts[0];
+    const arg = parts[1];
+
+    if (cmd === "LVL" || cmd === "LEVEL") {
+      const n = Math.max(1, Math.min(30, Number(arg) || 1));
+      beginLevel(n, { resetTotalScore: false });
+      return { ok: true, message: `Jumped to Level ${n} (${getCurrentTheme().name})!` };
+    }
+    if (cmd === "BOSS") {
+      forceNextBoss = true;
+      if (!running) beginLevel(level, { resetTotalScore: false });
+      resetEncounter();
+      spawnTimer = 0.2;
+      updateStageMetaHud();
+      return { ok: true, message: "Boss mosquito spawning next!" };
+    }
+    if (cmd === "WIN") {
+      if (!running) beginLevel(level, { resetTotalScore: false });
+      levelHits = levelTarget;
+      completeLevel();
+      return { ok: true, message: `Level ${level} cleared!` };
+    }
+    if (cmd === "CUT") {
+      adminCheats.powerCutOverride = !adminCheats.powerCutOverride;
+      updateStageMetaHud();
+      return { ok: true, message: `KSEB Power Cut: ${adminCheats.powerCutOverride ? "ON" : "OFF"}` };
+    }
+    if (cmd === "AMMO") {
+      adminCheats.infiniteAmmo = !adminCheats.infiniteAmmo;
+      updateAmmoHud();
+      return { ok: true, message: `Infinite Ammo: ${adminCheats.infiniteAmmo ? "ON" : "OFF"}` };
+    }
+    if (cmd === "GOD") {
+      adminCheats.godMode = !adminCheats.godMode;
+      updateStageMetaHud();
+      return { ok: true, message: `God Mode (Unlimited Strikes): ${adminCheats.godMode ? "ON" : "OFF"}` };
+    }
+    if (cmd === "POWERS" || cmd === "COOL") {
+      adminCheats.infinitePowers = !adminCheats.infinitePowers;
+      if (adminCheats.infinitePowers) {
+        powerCharges = { slow: 9, magnet: 9, flash: 9, zap: 9 };
+      }
+      updatePowersHud();
+      return { ok: true, message: `Infinite Superpowers: ${adminCheats.infinitePowers ? "ON (never runs out!)" : "OFF"}` };
+    }
+    if (cmd === "SLOW") {
+      adminCheats.slowMo = !adminCheats.slowMo;
+      return { ok: true, message: `Slow-Mo: ${adminCheats.slowMo ? "ON" : "OFF"}` };
+    }
+    if (cmd === "THEME") {
+      const t = Math.max(0, Math.min(6, Number(arg) || 0));
+      adminCheats.themeOverride = t;
+      updateStageMetaHud();
+      return {
+        ok: true,
+        message: t === 0 ? "Theme set back to Auto (switches every 5 levels)." : `Previewing Theme #${t}: ${getCurrentTheme().name}`,
+      };
+    }
+    return { ok: false, error: `Unknown cheat: ${cmd}. Try LVL 1-30, BOSS, CUT, WIN, AMMO, GOD, POWERS, SLOW, THEME 0-6.` };
+  }
+
   window.GoonGame = {
     applyConfig,
     reloadAudio: () => sound.reloadFolders(),
     setCurrentUser,
     onPlayerDeleted,
+    execAdminCheat,
+    getAdminCheatState,
   };
 
   updateHud();

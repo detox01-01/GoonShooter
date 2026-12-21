@@ -4,20 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Goon Shooter</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Matching Cozy Nighttime Header -->
+    <!-- Minimal Single-Row Cozy Nighttime Header -->
     <header class="hud" aria-label="Goon Shooter controls and score">
       <div class="hud-brand">
         <span class="brand-dot" aria-hidden="true"></span>
         <span id="brandTitle" class="brand-title">Goon Shooter</span>
-      </div>
-
-      <div class="hud-center">
-        <button id="startBtn" type="button" class="ink-btn primary">Start</button>
-        <button id="stopBtn" type="button" class="ink-btn danger" disabled>Stop</button>
       </div>
 
       <div class="hud-right">
@@ -25,21 +23,50 @@
           <span class="label">SCORE</span>
           <span id="scoreValue" class="value">0</span>
         </div>
-        <div class="score-badge secondary" title="Best score">
-          <span class="label">BEST</span>
-          <span id="bestValue" class="value">0</span>
+        <span id="bestValue" hidden>0</span>
+
+        <div class="hud-center">
+          <button id="startBtn" type="button" class="ink-btn primary hud-play-btn" title="Start game">
+            <span aria-hidden="true">▶</span><span class="play-txt"> Start</span>
+          </button>
+          <button id="stopBtn" type="button" class="ink-btn danger hud-play-btn" disabled title="Pause game">
+            <span aria-hidden="true">■</span><span class="play-txt"> Stop</span>
+          </button>
         </div>
+
         <button id="leaderboardBtn" type="button" class="ink-btn icon-btn lb-btn" title="Top 10 Leaderboard">
           <span aria-hidden="true">🏆</span>
         </button>
-        <button id="muteBtn" type="button" class="ink-btn icon-btn" aria-pressed="false" title="Toggle sound">
-          <span id="muteIcon" aria-hidden="true">🔊</span>
-        </button>
-        <button id="fullscreenBtn" type="button" class="ink-btn icon-btn" aria-pressed="false" title="Enter fullscreen">
-          <span id="fullscreenIcon" aria-hidden="true">⛶</span>
-        </button>
-        <button id="playerChip" type="button" class="player-chip" hidden title="Player profile / Switch player">
-          <span aria-hidden="true">👤</span>
+
+        <div class="hud-menu-wrap">
+          <button id="hudMenuBtn" type="button" class="ink-btn icon-btn menu-btn" aria-expanded="false" aria-controls="hudMenuPopover" title="Menu">
+            <span aria-hidden="true">☰</span>
+            <span id="hudMenuDot" class="menu-dot" hidden></span>
+          </button>
+          <div id="hudMenuPopover" class="hud-menu-popover" hidden>
+            <button id="notifBtn" type="button" class="hud-menu-item">
+              <span aria-hidden="true">🔔</span>
+              <span>Alerts</span>
+              <span id="notifBadge" class="notif-badge inline" hidden>0</span>
+            </button>
+            <button id="muteBtn" type="button" class="hud-menu-item" aria-pressed="false">
+              <span id="muteIcon" aria-hidden="true">🔊</span>
+              <span>Sound</span>
+            </button>
+            <button id="fullscreenBtn" type="button" class="hud-menu-item" aria-pressed="false">
+              <span id="fullscreenIcon" aria-hidden="true">⛶</span>
+              <span>Fullscreen</span>
+            </button>
+            <button id="adminQuickBtn" type="button" class="hud-menu-item admin-item" hidden>
+              <span aria-hidden="true">🛠</span>
+              <span>Admin Cheats</span>
+            </button>
+          </div>
+        </div>
+
+        <button id="playerChip" type="button" class="player-chip" hidden title="Your Profile">
+          <span id="playerChipIcon" aria-hidden="true">👤</span>
+          <img id="playerChipImg" class="chip-avatar-img" alt="" hidden />
           <span id="playerNameText" class="player-name"></span>
         </button>
       </div>
@@ -54,7 +81,74 @@
           <div id="meterFill" class="meter-fill"></div>
         </div>
         <span id="meterText" class="meter-text">0 / 5</span>
-        <span id="ammoBadge" class="ammo-pill empty" title="1 bullet per mosquito" aria-label="Bullets for current mosquito">● 0/1</span>
+        <span id="ammoBadge" class="ammo-pill empty" title="2 bullets per mosquito / swarm" aria-label="Bullets for current wave">○○ 0/2</span>
+      </div>
+
+      <!-- Compact Stage Info Row (Theme, Boss tag, Power Cut, Combo Streak, Strikes) -->
+      <div id="stageMetaBar" class="stage-meta-bar" aria-live="polite">
+        <span id="themePill" class="meta-pill theme-pill">🏠 Hostel Night</span>
+        <span id="bossPill" class="meta-pill boss-pill" hidden>👑 BOSS</span>
+        <span id="powerCutPill" class="meta-pill cut-pill" hidden>⚡ Power Cut</span>
+        <span id="streakPill" class="meta-pill streak-pill" hidden>🔥 3×</span>
+        <span id="strikesPill" class="meta-pill strikes-pill" hidden>❤️❤️❤️❤️❤️</span>
+      </div>
+
+      <!-- Global Top-3 Overtake Announcement Toast (shown to all users) -->
+      <div id="overtakeToast" class="overtake-toast" hidden role="status" aria-live="polite">
+        <span id="overtakeToastText" class="overtake-toast-text"></span>
+        <button id="overtakeToastClose" type="button" class="overtake-toast-close" aria-label="Dismiss announcement">×</button>
+      </div>
+
+      <!-- Static Boss Health Bar (fixed at top center, never moves with boss!) -->
+      <div id="bossHpBar" class="boss-hp-bar" hidden aria-live="polite">
+        <div class="boss-hp-top">
+          <span id="bossHpName" class="boss-hp-name">👑 BOSS</span>
+          <span id="bossHpNums" class="boss-hp-nums">8 / 8</span>
+        </div>
+        <div class="boss-hp-track">
+          <div id="bossHpFill" class="boss-hp-fill"></div>
+        </div>
+      </div>
+
+      <!-- Celebratory Streak / Reward Banner (briefly freezes action with pop animation) -->
+      <div id="rewardBanner" class="reward-banner" hidden aria-live="polite">
+        <span id="rewardBannerIcon" class="reward-banner-icon" aria-hidden="true">🔥</span>
+        <span id="rewardBannerText" class="reward-banner-text">2-HIT STREAK!</span>
+        <span id="rewardBannerSub" class="reward-banner-sub">+1 Power Earned!</span>
+      </div>
+
+      <!-- Streak Superpower Choice Picker (shown on 2-hit streak when 2+ powers are unlocked) -->
+      <div id="powerChoiceBar" class="power-choice-bar" hidden role="dialog" aria-label="Choose a superpower reward">
+        <p id="powerChoiceTitle" class="power-choice-title">🔥 2-Hit Streak! Pick +1 Power:</p>
+        <div id="powerChoiceBtns" class="power-choice-btns"></div>
+      </div>
+
+      <!-- Superpower Dock (stackable charges earned on 2-hit streaks; arms until mosquito appears!) -->
+      <div id="powerDock" class="power-dock" hidden aria-label="Superpowers">
+        <button id="powerSlowBtn" type="button" class="power-btn" data-power="slow" title="Good Knight Coil: Dynamic Slow-Mo (Key 1)">
+          <span class="power-key">1</span>
+          <span class="power-icon" aria-hidden="true">🌀</span>
+          <span class="power-label">Coil</span>
+          <span class="power-cd">×0</span>
+        </button>
+        <button id="powerMagnetBtn" type="button" class="power-btn" data-power="magnet" title="Odomos Homing Aim: Bullet Follows Target (Key 2)">
+          <span class="power-key">2</span>
+          <span class="power-icon" aria-hidden="true">🧲</span>
+          <span class="power-label">Aim</span>
+          <span class="power-cd">×0</span>
+        </button>
+        <button id="powerFlashBtn" type="button" class="power-btn" data-power="flash" title="Emergency Flash: Light Up Power Cut (Key 3)">
+          <span class="power-key">3</span>
+          <span class="power-icon" aria-hidden="true">💡</span>
+          <span class="power-label">Flash</span>
+          <span class="power-cd">×0</span>
+        </button>
+        <button id="powerZapBtn" type="button" class="power-btn" data-power="zap" title="Electric Racket: Wide Zap Blast (Key 4)">
+          <span class="power-key">4</span>
+          <span class="power-icon" aria-hidden="true">⚡</span>
+          <span class="power-label">Zap</span>
+          <span class="power-cd">×0</span>
+        </button>
       </div>
 
       <!-- Brief floating notice (e.g. "Default password set to 1234") -->
@@ -110,6 +204,18 @@
         </div>
       </div>
 
+      <!-- Notifications / Global Overtake History Modal -->
+      <div id="notifModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="notifModalTitle">
+        <div class="admin-panel notif-panel">
+          <div class="admin-header">
+            <h2 id="notifModalTitle" class="admin-title">🔔 Notifications</h2>
+            <button id="notifCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close notifications">×</button>
+          </div>
+          <p class="admin-desc small">Top-3 overtake alerts and rank announcements for all players.</p>
+          <div id="notifList" class="notif-list"></div>
+        </div>
+      </div>
+
       <!-- Top-10 Leaderboard Modal -->
       <div id="leaderboardModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="lbModalTitle">
         <div class="admin-panel lb-panel">
@@ -121,7 +227,7 @@
             </div>
           </div>
           <p class="admin-desc small lb-formula">
-            1 bullet per mosquito • Tap any player name for full match history!
+            2 bullets per mosquito • Tap any player name for full match history!
           </p>
           <div class="lb-table-head" aria-hidden="true">
             <span class="lb-c-rank">#</span>
@@ -152,22 +258,44 @@
         </div>
       </div>
 
-      <!-- Player Profile Mini Modal (shows full nickname & Switch Player on mobile + desktop) -->
+      <!-- Player Profile Modal (avatar upload, levels completed/left, full 30-level list) -->
       <div id="playerProfileModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="profileModalTitle">
-        <div class="admin-panel profile-card">
+        <div class="admin-panel profile-card profile-card-wide">
           <div class="admin-header">
             <h2 id="profileModalTitle" class="admin-title">Your Profile</h2>
             <button id="profileCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close profile">×</button>
           </div>
           <div class="profile-body">
-            <div class="profile-avatar" aria-hidden="true">👤</div>
+            <div class="profile-avatar-wrap">
+              <div id="profileAvatarFrame" class="profile-avatar" aria-hidden="true">
+                <span id="profileAvatarFallback">👤</span>
+                <img id="profileAvatarImg" class="profile-avatar-img" alt="Your profile picture" hidden />
+              </div>
+              <input id="profileAvatarInput" type="file" accept="image/*" hidden />
+              <div class="profile-avatar-actions">
+                <button id="profileAvatarPickBtn" type="button" class="ink-btn mini-btn primary">Change Photo</button>
+                <button id="profileAvatarResetBtn" type="button" class="ink-btn mini-btn">Reset</button>
+              </div>
+            </div>
             <p id="profileNameVal" class="profile-name"></p>
             <p id="profileRoleVal" class="profile-role"></p>
-            <div class="stat-pill profile-best-pill">
-              <span class="stat-k">Personal Best</span>
-              <span id="profileBestVal" class="stat-v">0</span>
+            <div class="profile-stats-row">
+              <div class="stat-pill">
+                <span class="stat-k">Completed</span>
+                <span id="profileDoneVal" class="stat-v">0 / 30</span>
+              </div>
+              <div class="stat-pill">
+                <span class="stat-k">Left</span>
+                <span id="profileLeftVal" class="stat-v">30</span>
+              </div>
+              <div class="stat-pill">
+                <span class="stat-k">Best</span>
+                <span id="profileBestVal" class="stat-v">0</span>
+              </div>
             </div>
             <p id="profileProgressVal" class="profile-role"></p>
+            <h3 class="pd-section-title">All 30 Levels &amp; Themes</h3>
+            <div id="profileLevelsList" class="profile-levels-list"></div>
             <button id="profileLogoutBtn" type="button" class="ink-btn danger full-w">Switch Player / Sign Out</button>
           </div>
         </div>
@@ -242,21 +370,15 @@
               <button type="button" class="tab-btn" data-tab="audio" role="tab">Audio</button>
               <button type="button" class="tab-btn" data-tab="face" role="tab">Face Sticker</button>
               <button type="button" class="tab-btn" data-tab="users" role="tab">Users</button>
+              <button type="button" class="tab-btn" data-tab="cheats" role="tab">Cheats</button>
               <button type="button" class="tab-btn" data-tab="account" role="tab">Account</button>
             </nav>
 
             <!-- Tab: Levels -->
             <section id="tabLevels" class="tab-pane active">
-              <p class="admin-desc">Set how many mosquito hits are needed to pass each level.</p>
+              <p class="admin-desc small">All 30 handcrafted levels are built in (6 themes &amp; 6 bosses). Adjust hit targets below if you want to rebalance any level.</p>
               <div id="levelsList" class="levels-list"></div>
-              <div class="inline-row">
-                <button id="addLevelBtn" type="button" class="ink-btn">+ Add Level</button>
-                <label class="compact-field">
-                  <span>Auto increment after last</span>
-                  <input id="targetIncInput" type="number" min="1" max="25" value="2" />
-                </label>
-              </div>
-              <button id="saveLevelsBtn" type="button" class="ink-btn primary full-w">Save Level Settings</button>
+              <button id="saveLevelsBtn" type="button" class="ink-btn primary full-w">Save Level Targets</button>
             </section>
 
             <!-- Tab: Audio -->
@@ -357,6 +479,43 @@
               <div id="usersList" class="users-list"></div>
             </section>
 
+            <!-- Tab: Admin-Only Cheat Codes (admin is hidden from leaderboard) -->
+            <section id="tabCheats" class="tab-pane" hidden>
+              <p class="admin-desc small">
+                Admin testing tools — admin is hidden from the leaderboard, so testing won't affect player rankings.
+              </p>
+              <div class="inline-row">
+                <input id="cheatCodeInput" type="text" class="users-search" placeholder="Code: LVL 5, BOSS, CUT, WIN, AMMO, GOD, COOL, SLOW, THEME 3" />
+                <button id="cheatRunBtn" type="button" class="ink-btn primary">Run</button>
+              </div>
+              <div class="cheat-jump-row">
+                <label class="compact-field flex-1">
+                  <span>Jump to Level (1–30)</span>
+                  <input id="cheatLevelInput" type="number" min="1" max="30" value="5" />
+                </label>
+                <button id="cheatJumpBtn" type="button" class="ink-btn primary">Go</button>
+                <button id="cheatBossBtn" type="button" class="ink-btn">👑 Boss</button>
+                <button id="cheatWinBtn" type="button" class="ink-btn">★ Win</button>
+              </div>
+              <div class="cheat-grid">
+                <button id="cheatCutBtn" type="button" class="ink-btn cheat-toggle" data-cheat="CUT">⚡ Power Cut</button>
+                <button id="cheatAmmoBtn" type="button" class="ink-btn cheat-toggle" data-cheat="AMMO">∞ Ammo</button>
+                <button id="cheatGodBtn" type="button" class="ink-btn cheat-toggle" data-cheat="GOD">🛡 God Mode</button>
+                <button id="cheatSlowBtn" type="button" class="ink-btn cheat-toggle" data-cheat="SLOW">🌀 Slow-Mo</button>
+                <button id="cheatInfPowersBtn" type="button" class="ink-btn cheat-toggle" data-cheat="POWERS">∞ Powers</button>
+              </div>
+              <div class="cheat-theme-row">
+                <span class="cheat-lbl">Preview Theme:</span>
+                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="0">Auto</button>
+                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="1">1</button>
+                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="2">2</button>
+                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="3">3</button>
+                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="4">4</button>
+                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="5">5</button>
+                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="6">6</button>
+              </div>
+            </section>
+
             <!-- Tab: Account -->
             <section id="tabAccount" class="tab-pane" hidden>
               <form id="passwordForm" class="account-form">
@@ -392,6 +551,7 @@
 
   <script src="api-client.js"></script>
   <script src="audio.js"></script>
+  <script src="game-levels.js"></script>
   <script src="admin.js"></script>
   <script src="game.js"></script>
 </body>

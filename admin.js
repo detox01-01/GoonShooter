@@ -29,8 +29,23 @@
     audio: document.getElementById("tabAudio"),
     face: document.getElementById("tabFace"),
     users: document.getElementById("tabUsers"),
+    cheats: document.getElementById("tabCheats"),
     account: document.getElementById("tabAccount"),
   };
+
+  // Admin Cheats Tab DOM
+  const cheatCodeInput = document.getElementById("cheatCodeInput");
+  const cheatRunBtn = document.getElementById("cheatRunBtn");
+  const cheatLevelInput = document.getElementById("cheatLevelInput");
+  const cheatJumpBtn = document.getElementById("cheatJumpBtn");
+  const cheatBossBtn = document.getElementById("cheatBossBtn");
+  const cheatWinBtn = document.getElementById("cheatWinBtn");
+  const cheatCutBtn = document.getElementById("cheatCutBtn");
+  const cheatAmmoBtn = document.getElementById("cheatAmmoBtn");
+  const cheatGodBtn = document.getElementById("cheatGodBtn");
+  const cheatSlowBtn = document.getElementById("cheatSlowBtn");
+  const cheatInfPowersBtn = document.getElementById("cheatInfPowersBtn");
+  const cheatThemeBtns = Array.from(document.querySelectorAll(".cheat-theme-btn"));
 
   // Users Tab DOM
   const usersTotalVal = document.getElementById("usersTotalVal");
@@ -42,10 +57,8 @@
   let cachedUsers = [];
   let cachedToday = "";
 
-  // Levels DOM
+  // Levels DOM (built-in 30-level campaign target tuner)
   const levelsList = document.getElementById("levelsList");
-  const addLevelBtn = document.getElementById("addLevelBtn");
-  const targetIncInput = document.getElementById("targetIncInput");
   const saveLevelsBtn = document.getElementById("saveLevelsBtn");
 
   // Audio DOM
@@ -175,11 +188,18 @@
       const data = await api("/api/config", { method: "GET" });
       currentConfig = data.config;
       currentAudio = data.audio || { buzz: [], hit: [], miss: [], shoot: [] };
-      draftLevels = (currentConfig.levels || [{ level: 1, target: 5 }]).map((l, idx) => ({
-        level: idx + 1,
-        target: Number(l.target) || 5,
-      }));
-      targetIncInput.value = String(currentConfig.defaultTargetIncrement || 2);
+      const gl = window.GoonLevels;
+      const savedLevels = Array.isArray(currentConfig.levels) ? currentConfig.levels : [];
+      draftLevels = Array.from({ length: 30 }, (_, idx) => {
+        const n = idx + 1;
+        const bp = gl?.getLevelBlueprint ? gl.getLevelBlueprint(n, savedLevels, currentConfig.defaultTargetIncrement || 2) : null;
+        return {
+          level: n,
+          target: bp ? bp.target : (Number((savedLevels[idx] || {}).target) || 5 + idx),
+          themeIcon: bp?.theme?.icon || "🎯",
+          label: bp?.boss ? `${bp.theme.icon} ${bp.bossName || bp.name || "BOSS"}` : `${bp?.theme?.icon || ""} ${bp?.name || bp?.theme?.name || ""}`.trim(),
+        };
+      });
       gameFaceScaleInput.value = String(currentConfig.faceScale || 1.05);
       gameFaceScaleVal.textContent = `${Number(gameFaceScaleInput.value).toFixed(2)}×`;
 
@@ -310,9 +330,17 @@
     backdropPointerDown = false;
   });
 
+  function openCheatsTab() {
+    openModal().then(() => {
+      const btn = tabBtns.find((b) => b.dataset.tab === "cheats");
+      if (btn) btn.click();
+    });
+  }
+
   window.GoonAdmin = {
     openModal,
     closeModal,
+    openCheatsTab,
   };
 
   // Tab switching
@@ -327,7 +355,66 @@
       setFeedback("");
       if (key === "face" && sourceImg) renderStickerEditor();
       if (key === "users") loadUsersActivity();
+      if (key === "cheats") syncCheatButtons();
     });
+  });
+
+  // ---------------------------------------------------------
+  // Admin-Only Cheat Codes Tab
+  // ---------------------------------------------------------
+  function syncCheatButtons() {
+    const st = window.GoonGame?.getAdminCheatState?.() || {};
+    cheatCutBtn?.classList.toggle("is-on", Boolean(st.powerCutOverride));
+    cheatAmmoBtn?.classList.toggle("is-on", Boolean(st.infiniteAmmo));
+    cheatGodBtn?.classList.toggle("is-on", Boolean(st.godMode));
+    cheatSlowBtn?.classList.toggle("is-on", Boolean(st.slowMo));
+    cheatInfPowersBtn?.classList.toggle("is-on", Boolean(st.infinitePowers));
+    const th = Number(st.themeOverride) || 0;
+    cheatThemeBtns.forEach((b) => b.classList.toggle("is-on", Number(b.dataset.theme) === th));
+  }
+
+  function runCheat(cmd) {
+    const res = window.GoonGame?.execAdminCheat?.(cmd);
+    if (!res || !res.ok) {
+      setFeedback((res && res.error) || "Cheat unavailable (admin only).", true);
+      return;
+    }
+    setFeedback(res.message || `Executed: ${cmd}`);
+    syncCheatButtons();
+  }
+
+  cheatRunBtn?.addEventListener("click", () => {
+    const raw = (cheatCodeInput?.value || "").trim();
+    if (!raw) return;
+    runCheat(raw);
+    cheatCodeInput.value = "";
+  });
+  cheatCodeInput?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      cheatRunBtn?.click();
+    }
+  });
+  cheatJumpBtn?.addEventListener("click", () => {
+    const n = Math.max(1, Math.min(30, Number(cheatLevelInput?.value) || 1));
+    runCheat(`LVL ${n}`);
+    closeModal();
+  });
+  cheatBossBtn?.addEventListener("click", () => {
+    runCheat("BOSS");
+    closeModal();
+  });
+  cheatWinBtn?.addEventListener("click", () => {
+    runCheat("WIN");
+    closeModal();
+  });
+  cheatCutBtn?.addEventListener("click", () => runCheat("CUT"));
+  cheatAmmoBtn?.addEventListener("click", () => runCheat("AMMO"));
+  cheatGodBtn?.addEventListener("click", () => runCheat("GOD"));
+  cheatSlowBtn?.addEventListener("click", () => runCheat("SLOW"));
+  cheatInfPowersBtn?.addEventListener("click", () => runCheat("POWERS"));
+  cheatThemeBtns.forEach((btn) => {
+    btn.addEventListener("click", () => runCheat(`THEME ${btn.dataset.theme || "0"}`));
   });
 
   // ---------------------------------------------------------
@@ -486,7 +573,7 @@
   usersRefreshBtn?.addEventListener("click", loadUsersActivity);
 
   // ---------------------------------------------------------
-  // Levels Editor
+  // Levels Target Tuner (30 Built-In Levels — no add/remove clutter)
   // ---------------------------------------------------------
   function renderLevels() {
     levelsList.innerHTML = "";
@@ -496,7 +583,8 @@
 
       const tag = document.createElement("span");
       tag.className = "lvl-tag";
-      tag.textContent = `Level ${idx + 1}`;
+      tag.textContent = `L${idx + 1}`;
+      tag.title = lvlObj.label || `Level ${idx + 1}`;
 
       const input = document.createElement("input");
       input.type = "number";
@@ -509,35 +597,14 @@
 
       const hint = document.createElement("span");
       hint.className = "hint";
-      hint.textContent = "hits to pass";
+      hint.textContent = lvlObj.label ? `${lvlObj.label}` : "hits";
 
       row.appendChild(tag);
       row.appendChild(input);
       row.appendChild(hint);
-
-      if (draftLevels.length > 1) {
-        const del = document.createElement("button");
-        del.type = "button";
-        del.className = "ink-btn mini-btn";
-        del.textContent = "×";
-        del.title = "Remove level";
-        del.addEventListener("click", () => {
-          draftLevels.splice(idx, 1);
-          renderLevels();
-        });
-        row.appendChild(del);
-      }
-
       levelsList.appendChild(row);
     });
   }
-
-  addLevelBtn.addEventListener("click", () => {
-    const last = draftLevels[draftLevels.length - 1];
-    const inc = Math.max(1, Number(targetIncInput.value) || 2);
-    draftLevels.push({ level: draftLevels.length + 1, target: (last ? last.target : 5) + inc });
-    renderLevels();
-  });
 
   saveLevelsBtn.addEventListener("click", async () => {
     try {
@@ -545,12 +612,12 @@
         method: "PUT",
         body: JSON.stringify({
           levels: draftLevels.map((l, idx) => ({ level: idx + 1, target: Math.max(1, Number(l.target) || 5) })),
-          defaultTargetIncrement: Math.max(1, Number(targetIncInput.value) || 2),
+          defaultTargetIncrement: Number(currentConfig?.defaultTargetIncrement) || 2,
         }),
       });
       currentConfig = res.config;
       window.GoonGame?.applyConfig?.(currentConfig);
-      setFeedback("Levels saved & applied to game!");
+      setFeedback("All 30 level targets saved & applied!");
     } catch (err) {
       setFeedback(err.message, true);
     }

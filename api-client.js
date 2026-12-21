@@ -187,6 +187,9 @@
       role: u.role || "player",
       accountId: u.accountId || String(u.createdAt || ""),
       bestScore: Number(u.bestScore) || 0,
+      avatar: u.avatar || null,
+      highestLevel: Number(u.highestLevel) || 0,
+      levelsCompleted: Number(u.levelsCompleted) || 0,
       progress: u.progress || null,
     };
   }
@@ -387,6 +390,9 @@
           role: matched.role || "player",
           accountId: matched.accountId || String(matched.createdAt || ""),
           bestScore: Number(matched.bestScore) || 0,
+          avatar: matched.avatar || null,
+          highestLevel: Number(matched.highestLevel) || 0,
+          levelsCompleted: Number(matched.levelsCompleted) || 0,
           progress: matched.progress || null,
         },
         created,
@@ -416,6 +422,19 @@
       target.hash = hash;
       writeLS(LS_USERS, data);
       return { ok: true, staticMode: true };
+    }
+
+    if (cleanUrl === "/api/player/avatar" && m === "POST") {
+      const me = getStaticSessionUser();
+      if (!me) throw new Error("Login required");
+      const dataUrl = body.dataUrl ? String(body.dataUrl) : "";
+      const data = ensureStaticUsers();
+      const u = data.users.find((x) => x.username.toLowerCase() === me.username.toLowerCase());
+      if (u) {
+        u.avatar = dataUrl || null;
+        writeLS(LS_USERS, data);
+      }
+      return { ok: true, avatar: dataUrl || null, staticMode: true };
     }
 
     if (cleanUrl === "/api/player/score" && m === "POST") {
@@ -552,6 +571,7 @@
         totalShots: shots,
         bulletsMissed,
         mosquitoesMissed,
+        avatar: u.avatar || null,
         hasPlayed,
       };
     }
@@ -617,7 +637,10 @@
       const me = getStaticSessionUser();
       const meLower = me ? me.username.toLowerCase() : "";
       const data = ensureStaticUsers();
-      const ranked = data.users.map(computeStaticLbEntry).filter((x) => x.hasPlayed);
+      const ranked = data.users
+        .filter((u) => (u.role || "player") !== "admin")
+        .map(computeStaticLbEntry)
+        .filter((x) => x.hasPlayed);
       ranked.sort((a, b) => b.rating - a.rating || b.highestLevel - a.highestLevel || b.accuracy - a.accuracy || b.bestScore - a.bestScore);
       let myEntry = null;
       ranked.forEach((item, idx) => {
@@ -625,10 +648,51 @@
         item.isMe = Boolean(meLower && item.username.toLowerCase() === meLower);
         if (item.isMe) myEntry = item;
       });
+      const annState = readLS("gs_lb_ann_v1", { prevTop3: null, announcements: [] });
+      const prevTop3 = Array.isArray(annState.prevTop3) ? annState.prevTop3 : null;
+      const anns = Array.isArray(annState.announcements) ? annState.announcements.slice() : [];
+      const curTop3 = ranked.slice(0, 3).map((x) => ({ rank: x.rank, username: x.username, rating: x.rating }));
+      const rankTitles = { 1: "King Sniper", 2: "Silver Swatter", 3: "Bronze Clapper" };
+      const rankIcons = { 1: "👑", 2: "🥈", 3: "🥉" };
+      const nowSec = Math.floor(Date.now() / 1000);
+      let changed = false;
+      if (prevTop3) {
+        const prevRankOf = new Map(prevTop3.map((p, idx) => [String(p.username || "").toLowerCase(), idx + 1]));
+        for (let i = 0; i < curTop3.length; i++) {
+          const cur = curTop3[i];
+          const prevSlot = prevTop3[i];
+          const ck = cur.username.toLowerCase();
+          const pk = prevSlot && prevSlot.username ? String(prevSlot.username).toLowerCase() : "";
+          if (ck === pk || (prevRankOf.get(ck) || 99) <= cur.rank) continue;
+          const prevExists = Boolean(pk && ranked.some((r) => r.username.toLowerCase() === pk));
+          const title = rankTitles[cur.rank] || `#${cur.rank}`;
+          const icon = rankIcons[cur.rank] || "🏆";
+          anns.push({
+            id: `ann-${nowSec}-${cur.rank}-${randomSaltHex().slice(0, 4)}`,
+            at: nowSec,
+            type: prevExists ? "overtake" : "claim",
+            rank: cur.rank,
+            winner: cur.username,
+            winnerScore: cur.rating,
+            overtaken: prevExists ? prevSlot.username : null,
+            message: prevExists
+              ? `${icon} ${cur.username} (${cur.rating.toLocaleString()} pts) overtook ${prevSlot.username} to become the new #${cur.rank} ${title}! Congrats! 🎉`
+              : `${icon} ${cur.username} (${cur.rating.toLocaleString()} pts) claimed #${cur.rank} ${title}! Congrats! 🎉`,
+          });
+          changed = true;
+        }
+      }
+      const snapChanged =
+        !prevTop3 ||
+        JSON.stringify(prevTop3.map((x) => [x.username, x.rank])) !== JSON.stringify(curTop3.map((x) => [x.username, x.rank]));
+      if (changed || snapChanged) {
+        writeLS("gs_lb_ann_v1", { prevTop3: curTop3, announcements: anns.slice(-25) });
+      }
       return {
         leaderboard: ranked.slice(0, 10),
         totalRanked: ranked.length,
         myEntry,
+        announcements: anns.slice().reverse(),
         staticMode: true,
       };
     }
@@ -636,10 +700,17 @@
     if (cleanUrl.startsWith("/api/leaderboard/player/") && m === "GET") {
       const rawName = decodeURIComponent(cleanUrl.slice("/api/leaderboard/player/".length)).trim().toLowerCase();
       if (!rawName) throw new Error("Player name required");
+      const me = getStaticSessionUser();
       const data = ensureStaticUsers();
       const target = data.users.find((u) => u.username.toLowerCase() === rawName);
       if (!target) throw new Error("Player not found");
-      const ranked = data.users.map(computeStaticLbEntry).filter((x) => x.hasPlayed);
+      if ((target.role || "player") === "admin" && (!me || me.role !== "admin")) {
+        throw new Error("Player not found");
+      }
+      const ranked = data.users
+        .filter((u) => (u.role || "player") !== "admin")
+        .map(computeStaticLbEntry)
+        .filter((x) => x.hasPlayed);
       ranked.sort((a, b) => b.rating - a.rating || b.highestLevel - a.highestLevel || b.accuracy - a.accuracy || b.bestScore - a.bestScore);
       const rankIdx = ranked.findIndex((x) => x.username.toLowerCase() === rawName);
       const summary = computeStaticLbEntry(target);

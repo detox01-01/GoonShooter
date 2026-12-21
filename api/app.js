@@ -23,6 +23,8 @@ const KEY_USERS = "gs:users"; // Hash: lower(username) -> JSON user object
 const KEY_CONFIG = "gs:config"; // String: JSON game config (levels, face sticker, etc.)
 const KEY_AUDIO_CUSTOM = "gs:audio_custom"; // Hash: "cat/filename" -> JSON { category, name, dataUrl, addedAt }
 const PREFIX_SESSION = "gs:session:"; // String: JSON { username, role, expiresAt } with EX TTL
+const KEY_LB_TOP3_SNAP = "gs:lb_top3_snap"; // String: JSON array of previous top-3 players (for overtake alerts)
+const KEY_LB_ANNOUNCEMENTS = "gs:lb_announcements"; // String: JSON array of last 25 global overtake announcements
 
 // Salted PBKDF2-SHA256 hash of default admin credentials (no plaintext password stored)
 const DEFAULT_ADMIN_SALT = "95702233e2c063d9cca4fea07c794076";
@@ -342,6 +344,9 @@ async function getCurrentUser(req) {
     role: matched.role || "player",
     accountId: matched.accountId || String(matched.createdAt || ""),
     bestScore: Number(matched.bestScore) || 0,
+    avatar: matched.avatar || null,
+    highestLevel: Number(matched.highestLevel) || 0,
+    levelsCompleted: Number(matched.levelsCompleted) || 0,
     progress: matched.progress || null,
   };
 }
@@ -441,6 +446,7 @@ function computeLbEntry(u) {
     totalShots: shots,
     bulletsMissed,
     mosquitoesMissed,
+    avatar: u.avatar || null,
     hasPlayed,
   };
 }
@@ -463,6 +469,109 @@ function extractRoute(req) {
   const qRoute = u.searchParams.get("__route");
   if (qRoute) return decodeURIComponent(qRoute);
   return decodeURIComponent(u.pathname);
+}
+
+const RANK_TITLES = {
+  1: "King Sniper",
+  2: "Silver Swatter",
+  3: "Bronze Clapper",
+};
+const RANK_ICONS = { 1: "👑", 2: "🥈", 3: "🥉" };
+
+async function getLeaderboardAndAnnouncements(meLower = "", recordOvertakes = true) {
+  const users = await getAllUsers();
+  // Exclude admin completely from leaderboard rankings & counts!
+  const ranked = users
+    .filter((u) => (u.role || "player") !== "admin")
+    .map(computeLbEntry)
+    .filter((x) => x.hasPlayed);
+  ranked.sort(
+    (a, b) =>
+      b.rating - a.rating ||
+      b.highestLevel - a.highestLevel ||
+      b.accuracy - a.accuracy ||
+      b.bestScore - a.bestScore
+  );
+  let myEntry = null;
+  ranked.forEach((item, idx) => {
+    item.rank = idx + 1;
+    item.isMe = Boolean(meLower && item.username.toLowerCase() === meLower);
+    if (item.isMe) myEntry = item;
+  });
+
+  let announcements = safeJsonParse(await redisCmd("GET", KEY_LB_ANNOUNCEMENTS), []);
+  if (!Array.isArray(announcements)) announcements = [];
+
+  if (recordOvertakes) {
+    const prevTop3Raw = safeJsonParse(await redisCmd("GET", KEY_LB_TOP3_SNAP), null);
+    const prevTop3 = Array.isArray(prevTop3Raw) ? prevTop3Raw : [];
+    const curTop3 = ranked.slice(0, 3).map((x) => ({
+      rank: x.rank,
+      username: x.username,
+      rating: x.rating,
+    }));
+
+    // Build previous rank lookup
+    const prevRankOf = new Map();
+    prevTop3.forEach((p, idx) => {
+      if (p && p.username) prevRankOf.set(String(p.username).toLowerCase(), idx + 1);
+    });
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const newAnns = [];
+    // Only emit overtake alerts if we had a prior snapshot (avoids spam on very first boot)
+    if (prevTop3Raw !== null) {
+      for (let i = 0; i < curTop3.length; i++) {
+        const cur = curTop3[i];
+        const prevAtSlot = prevTop3[i];
+        const curKey = cur.username.toLowerCase();
+        const prevKey = prevAtSlot && prevAtSlot.username ? String(prevAtSlot.username).toLowerCase() : "";
+        if (curKey === prevKey) continue;
+
+        const oldRank = prevRankOf.get(curKey) || 99;
+        if (oldRank <= cur.rank) continue; // Only celebrate moving UP into a top-3 slot
+
+        // Verify previous occupant still exists in the game (skip rename/delete artifacts)
+        const prevStillExists = prevKey && ranked.some((r) => r.username.toLowerCase() === prevKey);
+        const title = RANK_TITLES[cur.rank] || `#${cur.rank}`;
+        const icon = RANK_ICONS[cur.rank] || "🏆";
+        const message = prevStillExists
+          ? `${icon} ${cur.username} (${cur.rating.toLocaleString()} pts) overtook ${prevAtSlot.username} to become the new #${cur.rank} ${title}! Congrats! 🎉`
+          : `${icon} ${cur.username} (${cur.rating.toLocaleString()} pts) claimed #${cur.rank} ${title}! Congrats! 🎉`;
+
+        newAnns.push({
+          id: `ann-${nowSec}-${cur.rank}-${crypto.randomBytes(2).toString("hex")}`,
+          at: nowSec,
+          type: prevStillExists ? "overtake" : "claim",
+          rank: cur.rank,
+          winner: cur.username,
+          winnerScore: cur.rating,
+          overtaken: prevStillExists ? prevAtSlot.username : null,
+          message,
+        });
+      }
+    }
+
+    const snapChanged =
+      JSON.stringify(prevTop3.map((x) => [x.username, x.rank])) !==
+      JSON.stringify(curTop3.map((x) => [x.username, x.rank]));
+
+    if (newAnns.length > 0) {
+      announcements = announcements.concat(newAnns).slice(-25);
+      await redisCmd("SET", KEY_LB_ANNOUNCEMENTS, JSON.stringify(announcements));
+    }
+    if (prevTop3Raw === null || snapChanged) {
+      await redisCmd("SET", KEY_LB_TOP3_SNAP, JSON.stringify(curTop3));
+    }
+  }
+
+  return {
+    ranked,
+    leaderboard: ranked.slice(0, 10),
+    totalRanked: ranked.length,
+    myEntry,
+    announcements: announcements.slice().reverse(),
+  };
 }
 
 // ---------------------------------------------------------
@@ -708,6 +817,9 @@ module.exports = async function handler(req, res) {
             role: matched.role || "player",
             accountId: matched.accountId || String(matched.createdAt || ""),
             bestScore: Number(matched.bestScore) || 0,
+            avatar: matched.avatar || null,
+            highestLevel: Number(matched.highestLevel) || 0,
+            levelsCompleted: Number(matched.levelsCompleted) || 0,
             progress: matched.progress || null,
           },
           created,
@@ -742,6 +854,23 @@ module.exports = async function handler(req, res) {
       target.hash = hash;
       await saveUser(target);
       return sendJson(res, 200, { ok: true });
+    }
+
+    // Player avatar (small resized data URL stored safely on user record)
+    if (route === "/api/player/avatar" && method === "POST") {
+      const me = await getCurrentUser(req);
+      if (!me) return sendJson(res, 401, { error: "Login required" });
+      const body = await readBody(req);
+      const dataUrl = body.dataUrl ? String(body.dataUrl) : "";
+      if (dataUrl && (!dataUrl.startsWith("data:image/") || dataUrl.length > 420 * 1024)) {
+        return sendJson(res, 400, { error: "Invalid or oversized profile image (keep under 300 KB)." });
+      }
+      const u = await getUserByName(me.username);
+      if (u) {
+        u.avatar = dataUrl || null;
+        await saveUser(u);
+      }
+      return sendJson(res, 200, { ok: true, avatar: dataUrl || null });
     }
 
     // Player stats & progress
@@ -870,43 +999,41 @@ module.exports = async function handler(req, res) {
         u.lastPlayedAt = nowSec;
       }
       await saveUser(u);
+      if (event === "level_complete") {
+        await getLeaderboardAndAnnouncements(me.username.toLowerCase(), true).catch(() => {});
+      }
       return sendJson(res, 200, { ok: true });
     }
 
-    // Shared global leaderboard
+    // Shared global leaderboard (admin excluded; includes live overtake announcements!)
     if (route === "/api/leaderboard" && method === "GET") {
       const me = await getCurrentUser(req);
       const meLower = me ? me.username.toLowerCase() : "";
-      const users = await getAllUsers();
-      const ranked = users.map(computeLbEntry).filter((x) => x.hasPlayed);
-      ranked.sort(
-        (a, b) =>
-          b.rating - a.rating ||
-          b.highestLevel - a.highestLevel ||
-          b.accuracy - a.accuracy ||
-          b.bestScore - a.bestScore
-      );
-      let myEntry = null;
-      ranked.forEach((item, idx) => {
-        item.rank = idx + 1;
-        item.isMe = Boolean(meLower && item.username.toLowerCase() === meLower);
-        if (item.isMe) myEntry = item;
-      });
+      const lb = await getLeaderboardAndAnnouncements(meLower, true);
       return sendJson(res, 200, {
-        leaderboard: ranked.slice(0, 10),
-        totalRanked: ranked.length,
-        myEntry,
+        leaderboard: lb.leaderboard,
+        totalRanked: lb.totalRanked,
+        myEntry: lb.myEntry,
+        announcements: lb.announcements,
       });
     }
 
     if (route.startsWith("/api/leaderboard/player/") && method === "GET") {
       const rawName = decodeURIComponent(route.slice("/api/leaderboard/player/".length)).trim().toLowerCase();
       if (!rawName) return sendJson(res, 400, { error: "Player name required" });
+      const me = await getCurrentUser(req);
       const users = await getAllUsers();
       const target = users.find((u) => u.username.toLowerCase() === rawName);
       if (!target) return sendJson(res, 404, { error: "Player not found" });
+      // Hide admin profile from non-admin leaderboard lookups
+      if ((target.role || "player") === "admin" && (!me || me.role !== "admin")) {
+        return sendJson(res, 404, { error: "Player not found" });
+      }
 
-      const ranked = users.map(computeLbEntry).filter((x) => x.hasPlayed);
+      const ranked = users
+        .filter((u) => (u.role || "player") !== "admin")
+        .map(computeLbEntry)
+        .filter((x) => x.hasPlayed);
       ranked.sort(
         (a, b) =>
           b.rating - a.rating ||

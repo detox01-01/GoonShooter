@@ -250,12 +250,15 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                     break
             if not matched_user:
                 return None
-            # Include current personal bestScore, accountId & saved progress from users.json
+            # Include current personal bestScore, accountId, avatar & saved progress from users.json
             return {
                 "username": matched_user["username"],
                 "role": matched_user.get("role", "player"),
                 "accountId": matched_user.get("accountId") or str(matched_user.get("createdAt", "")),
                 "bestScore": int(matched_user.get("bestScore", 0)),
+                "avatar": matched_user.get("avatar"),
+                "highestLevel": int(matched_user.get("highestLevel", 0)),
+                "levelsCompleted": int(matched_user.get("levelsCompleted", 0)),
                 "progress": matched_user.get("progress"),
             }
 
@@ -347,6 +350,8 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             return self._handle_change_password()
         if path == "/api/player/score":
             return self._handle_save_score()
+        if path == "/api/player/avatar":
+            return self._handle_save_avatar()
         if path == "/api/player/progress":
             return self._handle_save_progress()
         if path == "/api/player/activity":
@@ -488,6 +493,9 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             "role": matched.get("role", "player"),
             "accountId": matched.get("accountId") or str(matched.get("createdAt", "")),
             "bestScore": int(matched.get("bestScore", 0)),
+            "avatar": matched.get("avatar"),
+            "highestLevel": int(matched.get("highestLevel", 0)),
+            "levelsCompleted": int(matched.get("levelsCompleted", 0)),
             "progress": matched.get("progress"),
         }
         cookie_val = f"{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SEC}"
@@ -500,6 +508,26 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             },
             extra_headers=[("Set-Cookie", cookie_val)],
         )
+
+    def _handle_save_avatar(self):
+        user = self._get_current_user()
+        if not user:
+            return self._send_json(401, {"error": "Login required"})
+        try:
+            body = self._read_json_body()
+        except Exception:
+            return self._send_json(400, {"error": "Invalid JSON body"})
+        data_url = str(body.get("dataUrl") or "")
+        if data_url and (not data_url.startswith("data:image/") or len(data_url) > 420 * 1024):
+            return self._send_json(400, {"error": "Invalid or oversized profile image (keep under 300 KB)."})
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            for u in users_data.get("users", []):
+                if u.get("username", "").casefold() == user["username"].casefold():
+                    u["avatar"] = data_url or None
+                    write_json_atomic(USERS_PATH, users_data)
+                    break
+        return self._send_json(200, {"ok": True, "avatar": data_url or None})
 
     def _handle_save_score(self):
         user = self._get_current_user()
@@ -809,6 +837,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             "totalShots": shots,
             "bulletsMissed": bullets_missed,
             "mosquitoesMissed": mosq_missed,
+            "avatar": u.get("avatar"),
             "hasPlayed": (
                 best_score > 0
                 or levels_completed > 0
@@ -822,18 +851,22 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         if not target_cf:
             return self._send_json(400, {"error": "Player name required"})
 
+        me = self._get_current_user()
         with LOCK:
             users_data = read_json(USERS_PATH, {"users": []})
             ranked = []
             target_user = None
             for u in users_data.get("users", []):
-                entry = self._compute_lb_entry(u)
-                if entry["hasPlayed"]:
-                    ranked.append(entry)
+                if u.get("role", "player") != "admin":
+                    entry = self._compute_lb_entry(u)
+                    if entry["hasPlayed"]:
+                        ranked.append(entry)
                 if u.get("username", "").casefold() == target_cf:
                     target_user = u
 
         if not target_user:
+            return self._send_json(404, {"error": "Player not found"})
+        if target_user.get("role", "player") == "admin" and (not me or me.get("role") != "admin"):
             return self._send_json(404, {"error": "Player not found"})
 
         ranked.sort(
@@ -894,24 +927,72 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
     def _handle_leaderboard(self):
         me = self._get_current_user()
         me_cf = me["username"].casefold() if me else ""
+        ann_path = DATA_DIR / "announcements.json"
         with LOCK:
             users_data = read_json(USERS_PATH, {"users": []})
             ranked = []
             for u in users_data.get("users", []):
+                if u.get("role", "player") == "admin":
+                    continue
                 entry = self._compute_lb_entry(u)
                 if entry["hasPlayed"]:
                     ranked.append(entry)
 
-        ranked.sort(
-            key=lambda x: (x["rating"], x["highestLevel"], x["accuracy"], x["bestScore"]),
-            reverse=True,
-        )
-        my_entry = None
-        for idx, item in enumerate(ranked):
-            item["rank"] = idx + 1
-            item["isMe"] = bool(me_cf and item["username"].casefold() == me_cf)
-            if item["isMe"]:
-                my_entry = item
+            ranked.sort(
+                key=lambda x: (x["rating"], x["highestLevel"], x["accuracy"], x["bestScore"]),
+                reverse=True,
+            )
+            my_entry = None
+            for idx, item in enumerate(ranked):
+                item["rank"] = idx + 1
+                item["isMe"] = bool(me_cf and item["username"].casefold() == me_cf)
+                if item["isMe"]:
+                    my_entry = item
+
+            # Track top-3 overtake announcements persistently
+            state = read_json(ann_path, {"prevTop3": None, "announcements": []})
+            prev_top3 = state.get("prevTop3")
+            anns = state.get("announcements") if isinstance(state.get("announcements"), list) else []
+            cur_top3 = [{"rank": x["rank"], "username": x["username"], "rating": x["rating"]} for x in ranked[:3]]
+            rank_titles = {1: "King Sniper", 2: "Silver Swatter", 3: "Bronze Clapper"}
+            rank_icons = {1: "👑", 2: "🥈", 3: "🥉"}
+            now_ts = int(time.time())
+            changed = False
+            if isinstance(prev_top3, list):
+                prev_rank_of = {str(p.get("username", "")).casefold(): i + 1 for i, p in enumerate(prev_top3)}
+                for i, cur in enumerate(cur_top3):
+                    prev_slot = prev_top3[i] if i < len(prev_top3) else None
+                    cur_cf = cur["username"].casefold()
+                    prev_cf = str(prev_slot.get("username", "")).casefold() if prev_slot else ""
+                    if cur_cf == prev_cf:
+                        continue
+                    if prev_rank_of.get(cur_cf, 99) <= cur["rank"]:
+                        continue
+                    prev_exists = bool(prev_cf and any(r["username"].casefold() == prev_cf for r in ranked))
+                    title = rank_titles.get(cur["rank"], f"#{cur['rank']}")
+                    icon = rank_icons.get(cur["rank"], "🏆")
+                    msg = (
+                        f"{icon} {cur['username']} ({cur['rating']:,} pts) overtook {prev_slot['username']} to become the new #{cur['rank']} {title}! Congrats! 🎉"
+                        if prev_exists
+                        else f"{icon} {cur['username']} ({cur['rating']:,} pts) claimed #{cur['rank']} {title}! Congrats! 🎉"
+                    )
+                    anns.append({
+                        "id": f"ann-{now_ts}-{cur['rank']}-{secrets.token_hex(2)}",
+                        "at": now_ts,
+                        "type": "overtake" if prev_exists else "claim",
+                        "rank": cur["rank"],
+                        "winner": cur["username"],
+                        "winnerScore": cur["rating"],
+                        "overtaken": prev_slot["username"] if prev_exists else None,
+                        "message": msg,
+                    })
+                    changed = True
+            snap_changed = prev_top3 is None or (
+                [(x.get("username"), x.get("rank")) for x in prev_top3]
+                != [(x["username"], x["rank"]) for x in cur_top3]
+            )
+            if changed or snap_changed:
+                write_json_atomic(ann_path, {"prevTop3": cur_top3, "announcements": anns[-25:]})
 
         return self._send_json(
             200,
@@ -919,6 +1000,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 "leaderboard": ranked[:10],
                 "totalRanked": len(ranked),
                 "myEntry": my_entry,
+                "announcements": list(reversed(anns)),
             },
         )
 

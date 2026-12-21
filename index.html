@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Goon Shooter</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Matching Cozy Nighttime Header -->
+    <header class="hud" aria-label="Goon Shooter controls and score">
+      <div class="hud-brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span id="brandTitle" class="brand-title">Goon Shooter</span>
+      </div>
+
+      <div class="hud-center">
+        <button id="startBtn" type="button" class="ink-btn primary">Start</button>
+        <button id="stopBtn" type="button" class="ink-btn danger" disabled>Stop</button>
+      </div>
+
+      <div class="hud-right">
+        <div class="score-badge" title="Current score">
+          <span class="label">SCORE</span>
+          <span id="scoreValue" class="value">0</span>
+        </div>
+        <div class="score-badge secondary" title="Best score">
+          <span class="label">BEST</span>
+          <span id="bestValue" class="value">0</span>
+        </div>
+        <button id="muteBtn" type="button" class="ink-btn icon-btn" aria-pressed="false" title="Toggle sound">
+          <span id="muteIcon" aria-hidden="true">🔊</span>
+        </button>
+        <button id="fullscreenBtn" type="button" class="ink-btn icon-btn" aria-pressed="false" title="Enter fullscreen">
+          <span id="fullscreenIcon" aria-hidden="true">⛶</span>
+        </button>
+        <button id="playerChip" type="button" class="player-chip" hidden title="Player profile / Switch player">
+          <span aria-hidden="true">👤</span>
+          <span id="playerNameText" class="player-name"></span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Full-screen Hand-Drawn Nighttime Stage -->
+    <main class="stage-wrap">
+      <!-- Animated Level & Target Meter -->
+      <div id="meterBar" class="meter-bar" aria-label="Level target progress">
+        <span id="levelBadge" class="lvl-pill">LVL 1</span>
+        <div class="meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="5" aria-valuenow="0">
+          <div id="meterFill" class="meter-fill"></div>
+        </div>
+        <span id="meterText" class="meter-text">0 / 5</span>
+      </div>
+
+      <!-- Brief floating notice (e.g. "Default password set to 1234") -->
+      <div id="playerNotice" class="player-notice" hidden role="status" aria-live="polite"></div>
+
+      <canvas id="gameCanvas" aria-label="Goon Shooter hand-drawn mosquito game"></canvas>
+
+      <!-- Idle / Stopped / Level Complete Overlay Card -->
+      <div id="overlay" class="overlay">
+        <div class="note-card">
+          <div class="tape" aria-hidden="true"></div>
+          <h1 id="overlayTitle" class="note-title">Goon Shooter</h1>
+          <div id="starRow" class="star-row" hidden aria-label="Level rating">
+            <span class="star" data-star="1">★</span>
+            <span class="star" data-star="2">★</span>
+            <span class="star" data-star="3">★</span>
+          </div>
+          <p id="overlaySubtitle" class="note-subtitle">
+            Listen for the buzz… hit 5 mosquitoes to clear Level 1!
+          </p>
+
+          <div id="summaryStats" class="summary-stats" hidden>
+            <div class="stat-pill">
+              <span id="statHitsLabel" class="stat-k">Hits</span>
+              <span id="statHits" class="stat-v">0</span>
+            </div>
+            <div class="stat-pill">
+              <span class="stat-k">Shots</span>
+              <span id="statShots" class="stat-v">0</span>
+            </div>
+            <div class="stat-pill">
+              <span class="stat-k">Missed</span>
+              <span id="statMissed" class="stat-v">0</span>
+            </div>
+            <div class="stat-pill">
+              <span class="stat-k">Accuracy</span>
+              <span id="statAccuracy" class="stat-v">0%</span>
+            </div>
+          </div>
+
+          <p class="controls-hint">
+            <span class="hint-desktop">Move mouse to aim • Click or Space to shoot</span>
+            <span class="hint-mobile">Tap or drag anywhere to aim &amp; shoot</span>
+          </p>
+
+          <div class="overlay-actions">
+            <button id="nextLevelBtn" type="button" class="ink-btn primary big" hidden>Next Level</button>
+            <button id="overlayStartBtn" type="button" class="ink-btn primary big">Start Game</button>
+          </div>
+          <p id="audioStatusMsg" class="audio-status" aria-live="polite"></p>
+        </div>
+      </div>
+
+      <!-- Player Profile Mini Modal (shows full nickname & Switch Player on mobile + desktop) -->
+      <div id="playerProfileModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="profileModalTitle">
+        <div class="admin-panel profile-card">
+          <div class="admin-header">
+            <h2 id="profileModalTitle" class="admin-title">Your Profile</h2>
+            <button id="profileCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close profile">×</button>
+          </div>
+          <div class="profile-body">
+            <div class="profile-avatar" aria-hidden="true">👤</div>
+            <p id="profileNameVal" class="profile-name"></p>
+            <p id="profileRoleVal" class="profile-role"></p>
+            <div class="stat-pill profile-best-pill">
+              <span class="stat-k">Personal Best</span>
+              <span id="profileBestVal" class="stat-v">0</span>
+            </div>
+            <button id="profileLogoutBtn" type="button" class="ink-btn danger full-w">Switch Player / Sign Out</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Unified Player Login / Auto-Signup Modal (shown when not logged in) -->
+      <div id="playerLoginModal" class="admin-backdrop player-login-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="playerLoginTitle">
+        <div class="admin-panel player-login-card">
+          <div class="tape" aria-hidden="true"></div>
+          <h2 id="playerLoginTitle" class="note-title login-title">Enter Your Nickname</h2>
+          <p class="admin-desc login-desc">
+            New nickname? You'll be signed up automatically! Returning? Just log right back in.
+          </p>
+          <form id="playerLoginForm" class="login-view" novalidate>
+            <label class="field">
+              <span>Nickname <strong class="req">*</strong></span>
+              <input
+                id="playerNicknameInput"
+                type="text"
+                maxlength="32"
+                autocomplete="username"
+                placeholder="Any fun nickname works..."
+                required
+              />
+            </label>
+            <label class="field">
+              <span>Password <span class="opt-tag">(optional)</span></span>
+              <input
+                id="playerPasswordInput"
+                type="password"
+                autocomplete="current-password"
+                placeholder="Leave blank to use 1234"
+              />
+              <small class="pw-hint">No password? We'll use <strong>1234</strong> as your password.</small>
+            </label>
+            <p id="playerLoginError" class="form-error" aria-live="polite"></p>
+            <button id="playerLoginSubmitBtn" type="submit" class="ink-btn primary big full-w">Play Goon Shooter</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- Admin Login & Dashboard Modal -->
+      <div id="adminModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="adminModalTitle">
+        <div class="admin-panel">
+          <div class="admin-header">
+            <h2 id="adminModalTitle" class="admin-title">Admin Panel</h2>
+            <button id="adminCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close admin panel">×</button>
+          </div>
+
+          <!-- Login View -->
+          <form id="loginForm" class="admin-body login-view">
+            <p class="admin-desc">Sign in to edit level targets, replace audio clips, or swap the stickman's face with a sticker cutout.</p>
+            <label class="field">
+              <span>Username</span>
+              <input id="loginUsername" type="text" autocomplete="username" value="admin" required />
+            </label>
+            <label class="field">
+              <span>Password</span>
+              <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Enter password" required />
+            </label>
+            <p id="loginError" class="form-error" aria-live="polite"></p>
+            <button type="submit" class="ink-btn primary big full-w">Sign In</button>
+          </form>
+
+          <!-- Authenticated Dashboard View -->
+          <div id="adminDashboard" class="admin-dashboard" hidden>
+            <nav class="admin-tabs" role="tablist">
+              <button type="button" class="tab-btn active" data-tab="levels" role="tab">Levels</button>
+              <button type="button" class="tab-btn" data-tab="audio" role="tab">Audio</button>
+              <button type="button" class="tab-btn" data-tab="face" role="tab">Face Sticker</button>
+              <button type="button" class="tab-btn" data-tab="users" role="tab">Users</button>
+              <button type="button" class="tab-btn" data-tab="account" role="tab">Account</button>
+            </nav>
+
+            <!-- Tab: Levels -->
+            <section id="tabLevels" class="tab-pane active">
+              <p class="admin-desc">Set how many mosquito hits are needed to pass each level.</p>
+              <div id="levelsList" class="levels-list"></div>
+              <div class="inline-row">
+                <button id="addLevelBtn" type="button" class="ink-btn">+ Add Level</button>
+                <label class="compact-field">
+                  <span>Auto increment after last</span>
+                  <input id="targetIncInput" type="number" min="1" max="25" value="2" />
+                </label>
+              </div>
+              <button id="saveLevelsBtn" type="button" class="ink-btn primary full-w">Save Level Settings</button>
+            </section>
+
+            <!-- Tab: Audio -->
+            <section id="tabAudio" class="tab-pane" hidden>
+              <div class="audio-cat-bar">
+                <button type="button" class="cat-btn active" data-cat="buzz">Buzz</button>
+                <button type="button" class="cat-btn" data-cat="hit">Hit</button>
+                <button type="button" class="cat-btn" data-cat="miss">Miss Streak</button>
+                <button type="button" class="cat-btn" data-cat="shoot">Shoot</button>
+              </div>
+              <p id="audioCatHint" class="admin-desc small">
+                buzz1.mp3 always plays first at game start with exact timing sync.
+              </p>
+              <div class="upload-row">
+                <input id="adminAudioFile" type="file" accept="audio/*" multiple hidden />
+                <button id="adminAudioUploadBtn" type="button" class="ink-btn primary">+ Upload Audio</button>
+              </div>
+              <div id="adminAudioList" class="audio-list"></div>
+              <audio id="adminAudioPreview" preload="none"></audio>
+            </section>
+
+            <!-- Tab: Face Sticker Cutout Editor -->
+            <section id="tabFace" class="tab-pane" hidden>
+              <p class="admin-desc small">
+                Upload a photo, position the face, and cut it out like a WhatsApp sticker with a crisp white outline.
+              </p>
+              <div class="face-editor-grid">
+                <div class="sticker-preview-wrap">
+                  <canvas id="stickerCanvas" width="260" height="260" aria-label="Face sticker cutout editor"></canvas>
+                  <p class="drag-hint">Drag photo to center face</p>
+                </div>
+
+                <div class="sticker-controls">
+                  <input id="faceFileInput" type="file" accept="image/*" hidden />
+                  <div class="inline-row">
+                    <button id="facePickBtn" type="button" class="ink-btn primary">Upload Photo</button>
+                    <button id="faceAutoCutBtn" type="button" class="ink-btn" title="Remove uniform edge background">Magic Cutout</button>
+                  </div>
+
+                  <label class="range-field">
+                    <span>Zoom <strong id="faceZoomVal">1.0×</strong></span>
+                    <input id="faceZoomInput" type="range" min="0.4" max="3.5" step="0.05" value="1" />
+                  </label>
+                  <label class="range-field">
+                    <span>Rotate <strong id="faceRotVal">0°</strong></span>
+                    <input id="faceRotInput" type="range" min="-45" max="45" step="1" value="0" />
+                  </label>
+                  <label class="range-field">
+                    <span>Cutout Shape</span>
+                    <select id="faceShapeSelect">
+                      <option value="oval">Face Oval (Sticker)</option>
+                      <option value="circle">Circle</option>
+                      <option value="squircle">Rounded Square</option>
+                      <option value="none">Full Cutout Only</option>
+                    </select>
+                  </label>
+                  <label class="range-field">
+                    <span>BG Cut Tolerance <strong id="bgTolVal">0</strong></span>
+                    <input id="bgTolInput" type="range" min="0" max="110" step="2" value="0" />
+                  </label>
+                  <label class="range-field">
+                    <span>Sticker Outline <strong id="borderVal">8px</strong></span>
+                    <input id="borderInput" type="range" min="0" max="16" step="1" value="8" />
+                  </label>
+                  <label class="range-field">
+                    <span>In-Game Size <strong id="gameFaceScaleVal">1.05×</strong></span>
+                    <input id="gameFaceScaleInput" type="range" min="0.7" max="1.6" step="0.05" value="1.05" />
+                  </label>
+                </div>
+              </div>
+
+              <div class="inline-row">
+                <button id="saveFaceBtn" type="button" class="ink-btn primary flex-1">Save Face Sticker</button>
+                <button id="resetFaceBtn" type="button" class="ink-btn danger">Reset Face</button>
+              </div>
+            </section>
+
+            <!-- Tab: Users / Activity -->
+            <section id="tabUsers" class="tab-pane" hidden>
+              <div class="users-summary">
+                <div class="stat-pill">
+                  <span class="stat-k">Users</span>
+                  <span id="usersTotalVal" class="stat-v">0</span>
+                </div>
+                <div class="stat-pill">
+                  <span class="stat-k">Plays Today</span>
+                  <span id="usersPlaysTodayVal" class="stat-v">0</span>
+                </div>
+                <div class="stat-pill">
+                  <span class="stat-k">Levels Done</span>
+                  <span id="usersLevelsDoneVal" class="stat-v">0</span>
+                </div>
+              </div>
+              <div class="inline-row">
+                <input id="usersSearchInput" type="search" class="users-search" placeholder="Search nickname..." />
+                <button id="usersRefreshBtn" type="button" class="ink-btn">↻ Refresh</button>
+              </div>
+              <div id="usersList" class="users-list"></div>
+            </section>
+
+            <!-- Tab: Account -->
+            <section id="tabAccount" class="tab-pane" hidden>
+              <form id="passwordForm" class="account-form">
+                <label class="field">
+                  <span>Current Password</span>
+                  <input id="currentPwInput" type="password" autocomplete="current-password" required />
+                </label>
+                <label class="field">
+                  <span>New Password (min 6 chars)</span>
+                  <input id="newPwInput" type="password" autocomplete="new-password" minlength="6" required />
+                </label>
+                <button type="submit" class="ink-btn primary full-w">Update Password</button>
+              </form>
+              <hr class="soft-hr" />
+              <button id="logoutBtn" type="button" class="ink-btn danger full-w">Sign Out</button>
+            </section>
+
+            <p id="adminFeedback" class="admin-feedback" aria-live="polite"></p>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="audio.js"></script>
+  <script src="admin.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>

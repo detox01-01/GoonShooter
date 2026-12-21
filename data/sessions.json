@@ -1,0 +1,28 @@
+{
+  "sessions": {
+    "8d4f9d020de4437c545cdbc5902db63bba17369094de8ab00c7a3470987e9a83": {
+      "username": "TestUser_<script>!#",
+      "role": "player",
+      "createdAt": 1797855756,
+      "expiresAt": 1798460556.1980407
+    },
+    "ca09b87bf9b7e422f5d52c7ae467f430625adc2dd606702fae7faf9ed4adbc7b": {
+      "username": "admin",
+      "role": "admin",
+      "createdAt": 1797856023,
+      "expiresAt": 1798460823.5338259
+    },
+    "6518ebc20fece13afec2aa9002b74f51c42e28884d69e81dee49b42127277070": {
+      "username": "admin",
+      "role": "admin",
+      "createdAt": 1797856687,
+      "expiresAt": 1798461487.6160543
+    },
+    "721c529b0ca1b0ccc97ea2e8f5afa4eca4a5db780d93520d3f9ec9eb2ff92d9a": {
+      "username": "akshay",
+      "role": "player",
+      "createdAt": 1797857766,
+      "expiresAt": 1798462566.1237981
+    }
+  }
+}

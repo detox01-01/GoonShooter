@@ -1,0 +1,32 @@
+{
+  "gameTitle": "Goon Shooter",
+  "levels": [
+    {
+      "level": 1,
+      "target": 5
+    },
+    {
+      "level": 2,
+      "target": 7
+    },
+    {
+      "level": 3,
+      "target": 9
+    },
+    {
+      "level": 4,
+      "target": 11
+    },
+    {
+      "level": 5,
+      "target": 13
+    }
+  ],
+  "defaultTargetIncrement": 2,
+  "faceSticker": null,
+  "faceVersion": 1797856915257,
+  "faceScale": 1.35,
+  "faceOffsetX": 0,
+  "faceOffsetY": 0,
+  "faceRotation": 0
+}

@@ -1,0 +1,978 @@
+/**
+ * Admin Panel & WhatsApp-Style Face Sticker Cutout Editor for Goon Shooter.
+ * Communicates with server.py using HttpOnly session cookies + JSON flat files.
+ */
+(() => {
+  "use strict";
+
+  const CAT_HINTS = {
+    buzz: "buzz1.mp3 always plays first at game start with its exact spike timing. Add more for random flybys.",
+    hit: "Random clip played on every successful hit (non-repeating shuffle).",
+    miss: "Random clip played whenever you miss 2 or 3 mosquitoes in a row.",
+    shoot: "Random clip played every time you shoot. Falls back to pop/pew if empty.",
+  };
+
+  // DOM (Admin panel is opened secretly via 3 taps on the tissue box!)
+  const adminModal = document.getElementById("adminModal");
+  const adminCloseBtn = document.getElementById("adminCloseBtn");
+  const loginForm = document.getElementById("loginForm");
+  const loginUsername = document.getElementById("loginUsername");
+  const loginPassword = document.getElementById("loginPassword");
+  const loginError = document.getElementById("loginError");
+  const adminDashboard = document.getElementById("adminDashboard");
+  const adminFeedback = document.getElementById("adminFeedback");
+
+  const tabBtns = Array.from(document.querySelectorAll(".tab-btn"));
+  const tabPanes = {
+    levels: document.getElementById("tabLevels"),
+    audio: document.getElementById("tabAudio"),
+    face: document.getElementById("tabFace"),
+    users: document.getElementById("tabUsers"),
+    account: document.getElementById("tabAccount"),
+  };
+
+  // Users Tab DOM
+  const usersTotalVal = document.getElementById("usersTotalVal");
+  const usersPlaysTodayVal = document.getElementById("usersPlaysTodayVal");
+  const usersLevelsDoneVal = document.getElementById("usersLevelsDoneVal");
+  const usersSearchInput = document.getElementById("usersSearchInput");
+  const usersRefreshBtn = document.getElementById("usersRefreshBtn");
+  const usersList = document.getElementById("usersList");
+  let cachedUsers = [];
+  let cachedToday = "";
+
+  // Levels DOM
+  const levelsList = document.getElementById("levelsList");
+  const addLevelBtn = document.getElementById("addLevelBtn");
+  const targetIncInput = document.getElementById("targetIncInput");
+  const saveLevelsBtn = document.getElementById("saveLevelsBtn");
+
+  // Audio DOM
+  const catBtns = Array.from(document.querySelectorAll(".cat-btn"));
+  const audioCatHint = document.getElementById("audioCatHint");
+  const adminAudioFile = document.getElementById("adminAudioFile");
+  const adminAudioUploadBtn = document.getElementById("adminAudioUploadBtn");
+  const adminAudioList = document.getElementById("adminAudioList");
+  const adminAudioPreview = document.getElementById("adminAudioPreview");
+
+  // Face Sticker DOM
+  const stickerCanvas = document.getElementById("stickerCanvas");
+  const sctx = stickerCanvas.getContext("2d");
+  const faceFileInput = document.getElementById("faceFileInput");
+  const facePickBtn = document.getElementById("facePickBtn");
+  const faceAutoCutBtn = document.getElementById("faceAutoCutBtn");
+  const faceZoomInput = document.getElementById("faceZoomInput");
+  const faceZoomVal = document.getElementById("faceZoomVal");
+  const faceRotInput = document.getElementById("faceRotInput");
+  const faceRotVal = document.getElementById("faceRotVal");
+  const faceShapeSelect = document.getElementById("faceShapeSelect");
+  const bgTolInput = document.getElementById("bgTolInput");
+  const bgTolVal = document.getElementById("bgTolVal");
+  const borderInput = document.getElementById("borderInput");
+  const borderVal = document.getElementById("borderVal");
+  const gameFaceScaleInput = document.getElementById("gameFaceScaleInput");
+  const gameFaceScaleVal = document.getElementById("gameFaceScaleVal");
+  const saveFaceBtn = document.getElementById("saveFaceBtn");
+  const resetFaceBtn = document.getElementById("resetFaceBtn");
+
+  // Account DOM
+  const passwordForm = document.getElementById("passwordForm");
+  const currentPwInput = document.getElementById("currentPwInput");
+  const newPwInput = document.getElementById("newPwInput");
+  const logoutBtn = document.getElementById("logoutBtn");
+
+  // State
+  let currentUser = null;
+  let currentConfig = null;
+  let currentAudio = { buzz: [], hit: [], miss: [], shoot: [] };
+  let activeCat = "buzz";
+  let draftLevels = [];
+
+  // Sticker Editor State
+  let sourceImg = null;
+  let cutoutCanvas = null; // Image after optional background flood-fill removal
+  let stPanX = 0;
+  let stPanY = 0;
+  let stZoom = 1.0;
+  let stRot = 0;
+  let stDragging = false;
+  let stDragStartX = 0;
+  let stDragStartY = 0;
+  let stBasePanX = 0;
+  let stBasePanY = 0;
+
+  function setFeedback(msg, isError = false) {
+    adminFeedback.textContent = msg || "";
+    adminFeedback.classList.toggle("err", Boolean(isError));
+  }
+
+  async function api(url, opts = {}) {
+    const resp = await fetch(url, {
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        ...(opts.headers || {}),
+      },
+      ...opts,
+    });
+    let data = {};
+    try {
+      data = await resp.json();
+    } catch (_) {}
+    if (!resp.ok) {
+      throw new Error(data.error || `Request failed (${resp.status})`);
+    }
+    return data;
+  }
+
+  // ---------------------------------------------------------
+  // Modal open/close & auth flow
+  // ---------------------------------------------------------
+  function renderAuthView() {
+    const loggedInAdmin = Boolean(currentUser && currentUser.role === "admin");
+    loginForm.hidden = loggedInAdmin;
+    adminDashboard.hidden = !loggedInAdmin;
+  }
+
+  let modalOpenedAtMs = 0;
+  let backdropPointerDown = false;
+
+  async function openModal() {
+    modalOpenedAtMs = performance.now();
+    backdropPointerDown = false;
+    adminModal.hidden = false;
+    setFeedback("");
+    loginError.textContent = "";
+
+    try {
+      const me = await api("/api/auth/me", { method: "GET" });
+      currentUser = me.user && me.user.role === "admin" ? me.user : null;
+    } catch (_) {
+      currentUser = null;
+    }
+
+    renderAuthView();
+    if (currentUser) {
+      await loadAdminData();
+    } else {
+      loginPassword.focus();
+    }
+  }
+
+  async function loadAdminData() {
+    try {
+      const data = await api("/api/config", { method: "GET" });
+      currentConfig = data.config;
+      currentAudio = data.audio || { buzz: [], hit: [], miss: [], shoot: [] };
+      draftLevels = (currentConfig.levels || [{ level: 1, target: 5 }]).map((l, idx) => ({
+        level: idx + 1,
+        target: Number(l.target) || 5,
+      }));
+      targetIncInput.value = String(currentConfig.defaultTargetIncrement || 2);
+      gameFaceScaleInput.value = String(currentConfig.faceScale || 1.05);
+      gameFaceScaleVal.textContent = `${Number(gameFaceScaleInput.value).toFixed(2)}×`;
+
+      renderLevels();
+      renderAudioList();
+
+      // Load existing sticker into preview if no new photo picked yet
+      if (!sourceImg && currentConfig.faceSticker) {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => {
+          sctx.clearRect(0, 0, stickerCanvas.width, stickerCanvas.height);
+          sctx.drawImage(img, 0, 0, stickerCanvas.width, stickerCanvas.height);
+        };
+        img.src = `${currentConfig.faceSticker}?v=${currentConfig.faceVersion || Date.now()}`;
+      } else {
+        renderStickerEditor();
+      }
+    } catch (err) {
+      setFeedback(`Server not reachable: ${err.message}. Start server.py!`, true);
+    }
+  }
+
+  function closeModal() {
+    adminModal.hidden = true;
+    adminAudioPreview.pause();
+  }
+
+  loginForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    loginError.textContent = "";
+    try {
+      const res = await api("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          username: loginUsername.value.trim(),
+          password: loginPassword.value,
+          requireAdmin: true,
+        }),
+      });
+      currentUser = res.user;
+      loginPassword.value = "";
+      renderAuthView();
+      window.GoonGame?.setCurrentUser?.(res.user);
+      await loadAdminData();
+      setFeedback("Signed in as admin.");
+    } catch (err) {
+      loginError.textContent = err.message;
+    }
+  });
+
+  logoutBtn.addEventListener("click", async () => {
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch (_) {}
+    currentUser = null;
+    renderAuthView();
+    setFeedback("");
+    window.GoonGame?.setCurrentUser?.(null);
+  });
+
+  passwordForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      await api("/api/auth/password", {
+        method: "POST",
+        body: JSON.stringify({
+          currentPassword: currentPwInput.value,
+          newPassword: newPwInput.value,
+        }),
+      });
+      currentPwInput.value = "";
+      newPwInput.value = "";
+      setFeedback("Password updated & hashed securely!");
+    } catch (err) {
+      setFeedback(err.message, true);
+    }
+  });
+
+  adminCloseBtn.addEventListener("click", closeModal);
+  adminModal.addEventListener("pointerdown", (ev) => {
+    backdropPointerDown = ev.target === adminModal;
+  });
+  adminModal.addEventListener("click", (ev) => {
+    // Prevent mobile ghost-click / same-tap pass-through from closing modal immediately
+    if (performance.now() - modalOpenedAtMs < 450) return;
+    if (ev.target === adminModal && backdropPointerDown) closeModal();
+    backdropPointerDown = false;
+  });
+
+  window.GoonAdmin = {
+    openModal,
+    closeModal,
+  };
+
+  // Tab switching
+  tabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.tab;
+      tabBtns.forEach((b) => b.classList.toggle("active", b === btn));
+      Object.entries(tabPanes).forEach(([k, pane]) => {
+        pane.hidden = k !== key;
+        pane.classList.toggle("active", k === key);
+      });
+      setFeedback("");
+      if (key === "face" && sourceImg) renderStickerEditor();
+      if (key === "users") loadUsersActivity();
+    });
+  });
+
+  // ---------------------------------------------------------
+  // Users & Activity Tab
+  // ---------------------------------------------------------
+  function formatTime(unixSec) {
+    if (!unixSec) return "Never";
+    try {
+      return new Date(unixSec * 1000).toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch (_) {
+      return String(unixSec);
+    }
+  }
+
+  function renderUsers() {
+    if (!usersList) return;
+    const q = (usersSearchInput?.value || "").trim().toLowerCase();
+    const filtered = cachedUsers.filter((u) => !q || String(u.username || "").toLowerCase().includes(q));
+    usersList.innerHTML = "";
+
+    if (filtered.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "admin-desc small";
+      empty.textContent = q ? "No matching nicknames." : "No users recorded yet.";
+      usersList.appendChild(empty);
+      return;
+    }
+
+    for (const u of filtered) {
+      const card = document.createElement("div");
+      card.className = "user-card";
+
+      const head = document.createElement("div");
+      head.className = "user-card-head";
+      const nick = document.createElement("span");
+      nick.className = "user-nick";
+      nick.textContent = u.username; // safe textContent for arbitrary slang/characters
+      const role = document.createElement("span");
+      role.className = `role-pill${u.role === "admin" ? " admin" : ""}`;
+      role.textContent = u.role === "admin" ? "ADMIN" : "PLAYER";
+      head.appendChild(nick);
+      head.appendChild(role);
+      card.appendChild(head);
+
+      const grid = document.createElement("div");
+      grid.className = "user-stats-grid";
+      const stats = [
+        ["Today", `${u.playsToday}×`],
+        ["Total Plays", String(u.totalPlays)],
+        ["Lvls Done", String(u.levelsCompleted)],
+        ["Best", String(u.bestScore)],
+      ];
+      for (const [k, v] of stats) {
+        const box = document.createElement("div");
+        box.className = "u-stat";
+        const ke = document.createElement("span");
+        ke.className = "u-stat-k";
+        ke.textContent = k;
+        const ve = document.createElement("span");
+        ve.className = "u-stat-v";
+        ve.textContent = v;
+        box.appendChild(ke);
+        box.appendChild(ve);
+        grid.appendChild(box);
+      }
+      card.appendChild(grid);
+
+      const meta = document.createElement("div");
+      meta.className = "user-meta";
+      const loginInfo = document.createElement("span");
+      loginInfo.textContent = `Last login: ${formatTime(u.lastLoginAt)} (${u.loginCount}×)`;
+      meta.appendChild(loginInfo);
+      if (u.highestLevel > 0) {
+        const hiInfo = document.createElement("span");
+        hiInfo.textContent = `Highest cleared: Lvl ${u.highestLevel}`;
+        meta.appendChild(hiInfo);
+      }
+      if (u.lastPlayedAt) {
+        const lp = document.createElement("span");
+        lp.textContent = `Last played: ${formatTime(u.lastPlayedAt)}`;
+        meta.appendChild(lp);
+      }
+      card.appendChild(meta);
+
+      // Recent daily play counts
+      const pbd = u.playsByDay && typeof u.playsByDay === "object" ? u.playsByDay : {};
+      const dayKeys = Object.keys(pbd).sort().reverse().slice(0, 7);
+      if (dayKeys.length > 0) {
+        const chips = document.createElement("div");
+        chips.className = "day-chips";
+        for (const day of dayKeys) {
+          const chip = document.createElement("span");
+          chip.className = "day-chip";
+          chip.textContent = `${day === cachedToday ? "Today" : day}: ${pbd[day]} play${pbd[day] === 1 ? "" : "s"}`;
+          chips.appendChild(chip);
+        }
+        card.appendChild(chips);
+      }
+
+      usersList.appendChild(card);
+    }
+  }
+
+  async function loadUsersActivity() {
+    try {
+      const data = await api("/api/admin/users", { method: "GET" });
+      cachedUsers = data.users || [];
+      cachedToday = data.today || "";
+      if (usersTotalVal) usersTotalVal.textContent = String(data.summary?.totalUsers ?? cachedUsers.length);
+      if (usersPlaysTodayVal) usersPlaysTodayVal.textContent = String(data.summary?.playsTodayTotal ?? 0);
+      if (usersLevelsDoneVal) usersLevelsDoneVal.textContent = String(data.summary?.levelsCompletedTotal ?? 0);
+      renderUsers();
+    } catch (err) {
+      setFeedback(`Could not load users: ${err.message}`, true);
+    }
+  }
+
+  usersSearchInput?.addEventListener("input", renderUsers);
+  usersRefreshBtn?.addEventListener("click", loadUsersActivity);
+
+  // ---------------------------------------------------------
+  // Levels Editor
+  // ---------------------------------------------------------
+  function renderLevels() {
+    levelsList.innerHTML = "";
+    draftLevels.forEach((lvlObj, idx) => {
+      const row = document.createElement("div");
+      row.className = "level-row";
+
+      const tag = document.createElement("span");
+      tag.className = "lvl-tag";
+      tag.textContent = `Level ${idx + 1}`;
+
+      const input = document.createElement("input");
+      input.type = "number";
+      input.min = "1";
+      input.max = "200";
+      input.value = String(lvlObj.target);
+      input.addEventListener("input", () => {
+        draftLevels[idx].target = Math.max(1, Math.min(200, Number(input.value) || 1));
+      });
+
+      const hint = document.createElement("span");
+      hint.className = "hint";
+      hint.textContent = "hits to pass";
+
+      row.appendChild(tag);
+      row.appendChild(input);
+      row.appendChild(hint);
+
+      if (draftLevels.length > 1) {
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "ink-btn mini-btn";
+        del.textContent = "×";
+        del.title = "Remove level";
+        del.addEventListener("click", () => {
+          draftLevels.splice(idx, 1);
+          renderLevels();
+        });
+        row.appendChild(del);
+      }
+
+      levelsList.appendChild(row);
+    });
+  }
+
+  addLevelBtn.addEventListener("click", () => {
+    const last = draftLevels[draftLevels.length - 1];
+    const inc = Math.max(1, Number(targetIncInput.value) || 2);
+    draftLevels.push({ level: draftLevels.length + 1, target: (last ? last.target : 5) + inc });
+    renderLevels();
+  });
+
+  saveLevelsBtn.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/config", {
+        method: "PUT",
+        body: JSON.stringify({
+          levels: draftLevels.map((l, idx) => ({ level: idx + 1, target: Math.max(1, Number(l.target) || 5) })),
+          defaultTargetIncrement: Math.max(1, Number(targetIncInput.value) || 2),
+        }),
+      });
+      currentConfig = res.config;
+      window.GoonGame?.applyConfig?.(currentConfig);
+      setFeedback("Levels saved & applied to game!");
+    } catch (err) {
+      setFeedback(err.message, true);
+    }
+  });
+
+  // ---------------------------------------------------------
+  // Audio Manager (Buzz / Hit / Miss / Shoot)
+  // ---------------------------------------------------------
+  catBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeCat = btn.dataset.cat;
+      catBtns.forEach((b) => b.classList.toggle("active", b === btn));
+      audioCatHint.textContent = CAT_HINTS[activeCat] || "";
+      renderAudioList();
+    });
+  });
+
+  function renderAudioList() {
+    const list = currentAudio[activeCat] || [];
+    adminAudioList.innerHTML = "";
+    if (list.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "admin-desc small";
+      empty.textContent = `No custom files in audio/${activeCat}/ yet (uses built-in sound).`;
+      adminAudioList.appendChild(empty);
+      return;
+    }
+
+    list.forEach((relPath) => {
+      const name = relPath.split("/").pop();
+      const row = document.createElement("div");
+      row.className = "audio-item";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "audio-name";
+      nameEl.textContent = name;
+      nameEl.title = relPath;
+      row.appendChild(nameEl);
+
+      if (activeCat === "buzz" && name.toLowerCase() === "buzz1.mp3") {
+        const badge = document.createElement("span");
+        badge.className = "badge-first";
+        badge.textContent = "FIRST";
+        row.appendChild(badge);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "audio-item-actions";
+
+      const playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "ink-btn icon-btn";
+      playBtn.textContent = "▶";
+      playBtn.title = "Preview";
+      playBtn.addEventListener("click", () => {
+        adminAudioPreview.src = `${relPath}?v=${Date.now()}`;
+        adminAudioPreview.play().catch(() => {});
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "ink-btn mini-btn";
+      delBtn.textContent = "×";
+      delBtn.title = "Delete audio";
+      delBtn.addEventListener("click", async () => {
+        try {
+          const res = await api(`/api/audio/${activeCat}/${encodeURIComponent(name)}`, { method: "DELETE" });
+          currentAudio = {
+            buzz: res.audio.buzz || [],
+            hit: res.audio.hit || [],
+            miss: res.audio.miss || [],
+            shoot: res.audio.shoot || [],
+          };
+          renderAudioList();
+          await window.GoonGame?.reloadAudio?.();
+          setFeedback(`Deleted ${name}`);
+        } catch (err) {
+          setFeedback(err.message, true);
+        }
+      });
+
+      actions.appendChild(playBtn);
+      actions.appendChild(delBtn);
+      row.appendChild(actions);
+      adminAudioList.appendChild(row);
+    });
+  }
+
+  adminAudioUploadBtn.addEventListener("click", () => adminAudioFile.click());
+
+  adminAudioFile.addEventListener("change", async () => {
+    const files = Array.from(adminAudioFile.files || []);
+    if (!files.length) return;
+    setFeedback(`Uploading ${files.length} audio file(s)…`);
+
+    let uploaded = 0;
+    try {
+      for (const file of files) {
+        const b64 = await fileToBase64(file);
+        const res = await api(`/api/audio/${activeCat}`, {
+          method: "POST",
+          body: JSON.stringify({
+            filename: file.name,
+            dataBase64: b64,
+          }),
+        });
+        currentAudio = {
+          buzz: res.audio.buzz || [],
+          hit: res.audio.hit || [],
+          miss: res.audio.miss || [],
+          shoot: res.audio.shoot || [],
+        };
+        uploaded += 1;
+      }
+      renderAudioList();
+      await window.GoonGame?.reloadAudio?.();
+      setFeedback(`Uploaded ${uploaded} clip(s) to audio/${activeCat}/!`);
+    } catch (err) {
+      setFeedback(err.message, true);
+    } finally {
+      adminAudioFile.value = "";
+    }
+  });
+
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Could not read file"));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // ---------------------------------------------------------
+  // WhatsApp-Style Face Sticker Cutout Editor
+  // ---------------------------------------------------------
+  function buildCutoutFromSource(tolerance) {
+    if (!sourceImg) return null;
+    const maxDim = 420;
+    const scale = Math.min(1, maxDim / Math.max(sourceImg.width, sourceImg.height));
+    const w = Math.max(1, Math.round(sourceImg.width * scale));
+    const h = Math.max(1, Math.round(sourceImg.height * scale));
+
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const cx = c.getContext("2d", { willReadFrequently: true });
+    cx.drawImage(sourceImg, 0, 0, w, h);
+
+    if (tolerance <= 0) return c;
+
+    // Smart edge flood-fill background removal (samples 4 corners)
+    const imgData = cx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+    const visited = new Uint8Array(w * h);
+
+    const sampleColor = (px, py) => {
+      const idx = (py * w + px) * 4;
+      return [data[idx], data[idx + 1], data[idx + 2]];
+    };
+
+    const seeds = [
+      [0, 0],
+      [w - 1, 0],
+      [0, h - 1],
+      [w - 1, h - 1],
+    ];
+    const refColors = seeds.map(([sx, sy]) => sampleColor(sx, sy));
+    const tolSq = tolerance * tolerance * 3;
+
+    const matchesBg = (idx) => {
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      for (const [rr, rg, rb] of refColors) {
+        const dr = r - rr;
+        const dg = g - rg;
+        const db = b - rb;
+        if (dr * dr + dg * dg + db * db <= tolSq) return true;
+      }
+      return false;
+    };
+
+    const stack = seeds.map(([sx, sy]) => sy * w + sx);
+    while (stack.length > 0) {
+      const p = stack.pop();
+      if (visited[p]) continue;
+      visited[p] = 1;
+      const idx = p * 4;
+      if (!matchesBg(idx)) continue;
+
+      data[idx + 3] = 0; // transparent
+      const px = p % w;
+      const py = (p - px) / w;
+      if (px > 0) stack.push(p - 1);
+      if (px < w - 1) stack.push(p + 1);
+      if (py > 0) stack.push(p - w);
+      if (py < h - 1) stack.push(p + w);
+    }
+
+    // Soften 1px fringe around removed pixels for cleaner sticker cutout edges
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const p = y * w + x;
+        const idx = p * 4;
+        if (data[idx + 3] === 0) continue;
+        const nZero =
+          (data[(p - 1) * 4 + 3] === 0 ? 1 : 0) +
+          (data[(p + 1) * 4 + 3] === 0 ? 1 : 0) +
+          (data[(p - w) * 4 + 3] === 0 ? 1 : 0) +
+          (data[(p + w) * 4 + 3] === 0 ? 1 : 0);
+        if (nZero >= 2) data[idx + 3] = Math.round(data[idx + 3] * 0.65);
+      }
+    }
+
+    cx.putImageData(imgData, 0, 0);
+    return c;
+  }
+
+  function applyShapeClip(cctx, size, shape, pad) {
+    const cx = size / 2;
+    const cy = size / 2;
+    const r = size / 2 - pad;
+    cctx.beginPath();
+    if (shape === "oval") {
+      cctx.ellipse(cx, cy, r * 0.84, r * 0.98, 0, 0, Math.PI * 2);
+    } else if (shape === "circle") {
+      cctx.arc(cx, cy, r * 0.94, 0, Math.PI * 2);
+    } else if (shape === "squircle") {
+      const x = cx - r * 0.88;
+      const y = cy - r * 0.92;
+      const w = r * 1.76;
+      const h = r * 1.84;
+      const cr = r * 0.42;
+      cctx.moveTo(x + cr, y);
+      cctx.quadraticCurveTo(x + w, y, x + w, y + cr);
+      cctx.lineTo(x + w, y + h - cr);
+      cctx.quadraticCurveTo(x + w, y + h, x + w - cr, y + h);
+      cctx.lineTo(x + cr, y + h);
+      cctx.quadraticCurveTo(x, y + h, x, y + h - cr);
+      cctx.lineTo(x, y + cr);
+      cctx.quadraticCurveTo(x, y, x + cr, y);
+    } else {
+      cctx.rect(0, 0, size, size);
+    }
+    cctx.closePath();
+  }
+
+  function composeStickerCanvas(size = 260) {
+    const base = cutoutCanvas || sourceImg;
+    const out = document.createElement("canvas");
+    out.width = size;
+    out.height = size;
+    const octx = out.getContext("2d");
+
+    if (!base) return out;
+
+    const border = Number(borderInput.value) || 0;
+    const shape = faceShapeSelect.value;
+    const pad = border + 10;
+
+    // 1. Render clipped face onto temp layer
+    const faceLayer = document.createElement("canvas");
+    faceLayer.width = size;
+    faceLayer.height = size;
+    const fctx = faceLayer.getContext("2d");
+
+    if (shape !== "none") {
+      applyShapeClip(fctx, size, shape, pad);
+      fctx.clip();
+    }
+
+    const fitScale = Math.max((size - pad * 2) / base.width, (size - pad * 2) / base.height);
+    const drawScale = fitScale * stZoom;
+
+    fctx.save();
+    fctx.translate(size / 2 + stPanX, size / 2 + stPanY);
+    fctx.rotate((stRot * Math.PI) / 180);
+    fctx.drawImage(base, (-base.width * drawScale) / 2, (-base.height * drawScale) / 2, base.width * drawScale, base.height * drawScale);
+    fctx.restore();
+
+    // 2. Build thick crisp white WhatsApp-style sticker border around non-transparent pixels!
+    if (border > 0) {
+      const silhouette = document.createElement("canvas");
+      silhouette.width = size;
+      silhouette.height = size;
+      const silCtx = silhouette.getContext("2d");
+      silCtx.drawImage(faceLayer, 0, 0);
+      silCtx.globalCompositeOperation = "source-in";
+      silCtx.fillStyle = "#fffdf6";
+      silCtx.fillRect(0, 0, size, size);
+
+      // Subtle dark ink outer edge around the white sticker border
+      const inkSil = document.createElement("canvas");
+      inkSil.width = size;
+      inkSil.height = size;
+      const inkCtx = inkSil.getContext("2d");
+      inkCtx.drawImage(faceLayer, 0, 0);
+      inkCtx.globalCompositeOperation = "source-in";
+      inkCtx.fillStyle = "#1e2329";
+      inkCtx.fillRect(0, 0, size, size);
+
+      const steps = 20;
+      const inkBorder = border + 2.4;
+      for (let i = 0; i < steps; i++) {
+        const a = (i / steps) * Math.PI * 2;
+        octx.drawImage(inkSil, Math.cos(a) * inkBorder, Math.sin(a) * inkBorder);
+      }
+      for (let i = 0; i < steps; i++) {
+        const a = (i / steps) * Math.PI * 2;
+        octx.drawImage(silhouette, Math.cos(a) * border, Math.sin(a) * border);
+      }
+    }
+
+    // 3. Draw crisp face cutout cleanly on top
+    octx.drawImage(faceLayer, 0, 0);
+    return out;
+  }
+
+  function renderStickerEditor() {
+    const size = stickerCanvas.width;
+    sctx.clearRect(0, 0, size, size);
+
+    if (!sourceImg) {
+      sctx.save();
+      sctx.fillStyle = "rgba(255, 248, 225, 0.72)";
+      sctx.font = '800 14px "Segoe Print", cursive';
+      sctx.textAlign = "center";
+      sctx.textBaseline = "middle";
+      sctx.fillText("Upload a photo to", size / 2, size / 2 - 12);
+      sctx.fillText("cut out the face sticker", size / 2, size / 2 + 12);
+      sctx.restore();
+      return;
+    }
+
+    const composed = composeStickerCanvas(size);
+    sctx.drawImage(composed, 0, 0);
+  }
+
+  facePickBtn.addEventListener("click", () => faceFileInput.click());
+
+  faceFileInput.addEventListener("change", async () => {
+    const file = faceFileInput.files && faceFileInput.files[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = async () => {
+      URL.revokeObjectURL(url);
+      sourceImg = img;
+      stPanX = 0;
+      stPanY = 0;
+      stZoom = 1.0;
+      stRot = 0;
+      faceZoomInput.value = "1";
+      faceZoomVal.textContent = "1.0×";
+      faceRotInput.value = "0";
+      faceRotVal.textContent = "0°";
+
+      // Auto-detect face center if supported by the browser (Chrome desktop/Android)
+      if ("FaceDetector" in window) {
+        try {
+          const detector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 1 });
+          const faces = await detector.detect(img);
+          if (faces && faces.length > 0) {
+            const box = faces[0].boundingBox;
+            const size = stickerCanvas.width;
+            const fit = Math.max((size - 36) / img.width, (size - 36) / img.height);
+            const zoom = Math.max(0.9, Math.min(3.0, (size * 0.58) / (Math.max(box.width, box.height) * fit)));
+            const faceCx = box.x + box.width / 2 - img.width / 2;
+            const faceCy = box.y + box.height / 2 - img.height / 2;
+            stZoom = zoom;
+            stPanX = -faceCx * fit * zoom;
+            stPanY = -faceCy * fit * zoom;
+            faceZoomInput.value = zoom.toFixed(2);
+            faceZoomVal.textContent = `${zoom.toFixed(1)}×`;
+          }
+        } catch (_) {}
+      }
+
+      cutoutCanvas = buildCutoutFromSource(Number(bgTolInput.value) || 0);
+      renderStickerEditor();
+      setFeedback("Photo loaded! Drag to center the face, then Save.");
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      setFeedback("Could not read that image file.", true);
+    };
+    img.src = url;
+    faceFileInput.value = "";
+  });
+
+  faceAutoCutBtn.addEventListener("click", () => {
+    if (!sourceImg) {
+      setFeedback("Upload a photo first.", true);
+      return;
+    }
+    const nextTol = Number(bgTolInput.value) > 0 ? 0 : 42;
+    bgTolInput.value = String(nextTol);
+    bgTolVal.textContent = String(nextTol);
+    cutoutCanvas = buildCutoutFromSource(nextTol);
+    renderStickerEditor();
+    setFeedback(nextTol > 0 ? "Background cutout applied! Adjust slider to fine-tune." : "Background cutout cleared.");
+  });
+
+  faceZoomInput.addEventListener("input", () => {
+    stZoom = Number(faceZoomInput.value) || 1;
+    faceZoomVal.textContent = `${stZoom.toFixed(1)}×`;
+    renderStickerEditor();
+  });
+
+  faceRotInput.addEventListener("input", () => {
+    stRot = Number(faceRotInput.value) || 0;
+    faceRotVal.textContent = `${stRot}°`;
+    renderStickerEditor();
+  });
+
+  faceShapeSelect.addEventListener("change", renderStickerEditor);
+
+  bgTolInput.addEventListener("input", () => {
+    const tol = Number(bgTolInput.value) || 0;
+    bgTolVal.textContent = String(tol);
+    if (sourceImg) {
+      cutoutCanvas = buildCutoutFromSource(tol);
+      renderStickerEditor();
+    }
+  });
+
+  borderInput.addEventListener("input", () => {
+    borderVal.textContent = `${borderInput.value}px`;
+    renderStickerEditor();
+  });
+
+  gameFaceScaleInput.addEventListener("input", () => {
+    gameFaceScaleVal.textContent = `${Number(gameFaceScaleInput.value).toFixed(2)}×`;
+  });
+
+  // Dragging photo inside editor canvas
+  stickerCanvas.addEventListener("pointerdown", (ev) => {
+    if (!sourceImg) return;
+    stDragging = true;
+    stDragStartX = ev.clientX;
+    stDragStartY = ev.clientY;
+    stBasePanX = stPanX;
+    stBasePanY = stPanY;
+    stickerCanvas.setPointerCapture?.(ev.pointerId);
+  });
+
+  stickerCanvas.addEventListener("pointermove", (ev) => {
+    if (!stDragging) return;
+    stPanX = stBasePanX + (ev.clientX - stDragStartX);
+    stPanY = stBasePanY + (ev.clientY - stDragStartY);
+    renderStickerEditor();
+  });
+
+  stickerCanvas.addEventListener("pointerup", () => {
+    stDragging = false;
+  });
+  stickerCanvas.addEventListener("pointercancel", () => {
+    stDragging = false;
+  });
+
+  saveFaceBtn.addEventListener("click", async () => {
+    if (!sourceImg && !currentConfig?.faceSticker) {
+      setFeedback("Upload a photo first!", true);
+      return;
+    }
+    try {
+      if (sourceImg) {
+        const composed = composeStickerCanvas(256);
+        const dataUrl = composed.toDataURL("image/png");
+        const res = await api("/api/face", {
+          method: "POST",
+          body: JSON.stringify({
+            dataUrl,
+            faceScale: Number(gameFaceScaleInput.value) || 1.05,
+          }),
+        });
+        currentConfig = res.config;
+      } else {
+        const res = await api("/api/config", {
+          method: "PUT",
+          body: JSON.stringify({
+            faceScale: Number(gameFaceScaleInput.value) || 1.05,
+          }),
+        });
+        currentConfig = res.config;
+      }
+      window.GoonGame?.applyConfig?.(currentConfig);
+      setFeedback("Face sticker saved! Look at the stickman on the bed!");
+    } catch (err) {
+      setFeedback(err.message, true);
+    }
+  });
+
+  resetFaceBtn.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/face", { method: "DELETE" });
+      currentConfig = res.config;
+      sourceImg = null;
+      cutoutCanvas = null;
+      renderStickerEditor();
+      window.GoonGame?.applyConfig?.(currentConfig);
+      setFeedback("Reset back to classic hand-drawn stickman face.");
+    } catch (err) {
+      setFeedback(err.message, true);
+    }
+  });
+})();

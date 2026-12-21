@@ -241,20 +241,22 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             sess = sessions.get(th)
             if not sess:
                 return None
-            # Include current personal bestScore & saved progress from users.json
-            best_score = 0
-            progress = None
+            # Verify user still exists in users.json (immediately invalidates deleted accounts!)
+            matched_user = None
             users_data = read_json(USERS_PATH, {"users": []})
             for u in users_data.get("users", []):
                 if u.get("username", "").casefold() == sess["username"].casefold():
-                    best_score = int(u.get("bestScore", 0))
-                    progress = u.get("progress")
+                    matched_user = u
                     break
+            if not matched_user:
+                return None
+            # Include current personal bestScore, accountId & saved progress from users.json
             return {
-                "username": sess["username"],
-                "role": sess.get("role", "player"),
-                "bestScore": best_score,
-                "progress": progress,
+                "username": matched_user["username"],
+                "role": matched_user.get("role", "player"),
+                "accountId": matched_user.get("accountId") or str(matched_user.get("createdAt", "")),
+                "bestScore": int(matched_user.get("bestScore", 0)),
+                "progress": matched_user.get("progress"),
             }
 
     def _require_admin(self) -> dict | None:
@@ -303,8 +305,18 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             user = self._get_current_user()
             return self._send_json(200, {"user": user})
 
+        if path == "/api/leaderboard":
+            return self._handle_leaderboard()
+
+        if path.startswith("/api/leaderboard/player/"):
+            target_username = path[len("/api/leaderboard/player/"):]
+            return self._handle_leaderboard_player(target_username)
+
         if path == "/api/admin/users":
             return self._handle_admin_list_users()
+
+        if path == "/api/admin/export":
+            return self._handle_admin_export()
 
         # Protect sensitive files from direct static download
         if self._is_blocked_static(path):
@@ -339,6 +351,8 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             return self._handle_save_progress()
         if path == "/api/player/activity":
             return self._handle_player_activity()
+        if path == "/api/admin/import":
+            return self._handle_admin_import()
         if path.startswith("/api/audio/"):
             cat = path[len("/api/audio/"):].strip("/")
             return self._handle_audio_upload(cat)
@@ -424,6 +438,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 salt_hex, hash_hex = hash_password(password)
                 matched = {
                     "username": username,
+                    "accountId": secrets.token_hex(8),
                     "role": "player",
                     "salt": salt_hex,
                     "hash": hash_hex,
@@ -471,6 +486,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         user_payload = {
             "username": matched["username"],
             "role": matched.get("role", "player"),
+            "accountId": matched.get("accountId") or str(matched.get("createdAt", "")),
             "bestScore": int(matched.get("bestScore", 0)),
             "progress": matched.get("progress"),
         }
@@ -536,6 +552,8 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             "shotsFired": total_shots,
             "mosquitoesMissed": total_missed,
             "inProgress": in_progress,
+            "attemptId": str(body.get("attemptId", "")).strip()[:64],
+            "accountId": user.get("accountId", ""),
             "updatedAt": now_ts,
         }
 
@@ -547,6 +565,11 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                     u["progress"] = progress
                     if total_score > int(u.get("bestScore", 0)):
                         u["bestScore"] = total_score
+                    # Non-destructively track best career totals for leaderboard accuracy
+                    if total_score > int(u.get("careerHits", 0)):
+                        u["careerHits"] = total_score
+                    if total_shots > int(u.get("careerShots", 0)):
+                        u["careerShots"] = total_shots
                     best = int(u.get("bestScore", 0))
                     u["lastPlayedAt"] = now_ts
                     write_json_atomic(USERS_PATH, users_data)
@@ -564,7 +587,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             return self._send_json(400, {"error": "Invalid JSON body"})
 
         event = str(body.get("event", "")).strip()
-        if event not in ("start", "level_complete"):
+        if event not in ("start", "level_complete", "level_attempt"):
             return self._send_json(400, {"error": "Unknown activity event"})
 
         today = time.strftime("%Y-%m-%d")
@@ -590,13 +613,420 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                             lvl = max(1, min(999, int(body.get("level", 1))))
                         except (ValueError, TypeError):
                             lvl = 1
+                        try:
+                            stars = max(1, min(3, int(body.get("stars", 1))))
+                        except (ValueError, TypeError):
+                            stars = 1
+                        try:
+                            lvl_hits = max(0, min(9999, int(body.get("hits", 0))))
+                            lvl_shots = max(0, min(99999, int(body.get("shots", 0))))
+                            lvl_missed = max(0, min(99999, int(body.get("missed", 0))))
+                        except (ValueError, TypeError):
+                            lvl_hits, lvl_shots, lvl_missed = 0, 0, 0
+                        attempt_id = str(body.get("attemptId", "")).strip()[:64]
+                        run_score = max(0, min(1_000_000, int(body.get("score", 0) or 0)))
+
                         u["levelsCompleted"] = int(u.get("levelsCompleted", 0)) + 1
                         u["highestLevel"] = max(int(u.get("highestLevel", 0)), lvl)
+                        u["totalStars"] = int(u.get("totalStars", 0)) + stars
+                        # Track best stars per level so replaying a level upgrades rather than farms infinitely
+                        stars_map = u.get("levelStars")
+                        if not isinstance(stars_map, dict):
+                            stars_map = {}
+                        lk = str(lvl)
+                        stars_map[lk] = max(int(stars_map.get(lk, 0)), stars)
+                        u["levelStars"] = stars_map
+                        if lvl_shots > 0:
+                            u["lbHits"] = int(u.get("lbHits", 0)) + lvl_hits
+                            u["lbShots"] = int(u.get("lbShots", 0)) + lvl_shots
+                        if lvl_missed > 0:
+                            u["totalMosquitoesMissed"] = int(u.get("totalMosquitoesMissed", 0)) + lvl_missed
+
+                        self._upsert_attempt_and_level_stats(
+                            u,
+                            attempt_id=attempt_id,
+                            lvl=lvl,
+                            result="cleared",
+                            hits=lvl_hits,
+                            shots=lvl_shots,
+                            mosq_missed=lvl_missed,
+                            stars=stars,
+                            score=run_score,
+                            now_ts=now_ts,
+                        )
+                        u["lastPlayedAt"] = now_ts
+                    elif event == "level_attempt":
+                        try:
+                            lvl = max(1, min(999, int(body.get("level", 1))))
+                            lvl_hits = max(0, min(9999, int(body.get("hits", 0))))
+                            lvl_shots = max(0, min(99999, int(body.get("shots", 0))))
+                            lvl_missed = max(0, min(99999, int(body.get("missed", 0))))
+                        except (ValueError, TypeError):
+                            lvl, lvl_hits, lvl_shots, lvl_missed = 1, 0, 0, 0
+                        attempt_id = str(body.get("attemptId", "")).strip()[:64]
+                        run_score = max(0, min(1_000_000, int(body.get("score", 0) or 0)))
+                        result = "stopped"
+                        if lvl_shots > 0 or lvl_hits > 0 or lvl_missed > 0:
+                            self._upsert_attempt_and_level_stats(
+                                u,
+                                attempt_id=attempt_id,
+                                lvl=lvl,
+                                result=result,
+                                hits=lvl_hits,
+                                shots=lvl_shots,
+                                mosq_missed=lvl_missed,
+                                stars=0,
+                                score=run_score,
+                                now_ts=now_ts,
+                            )
                         u["lastPlayedAt"] = now_ts
                     write_json_atomic(USERS_PATH, users_data)
                     break
 
         return self._send_json(200, {"ok": True})
+
+    def _upsert_attempt_and_level_stats(
+        self,
+        u: dict,
+        *,
+        attempt_id: str,
+        lvl: int,
+        result: str,
+        hits: int,
+        shots: int,
+        mosq_missed: int,
+        stars: int,
+        score: int,
+        now_ts: int,
+    ):
+        hits = max(0, int(hits))
+        shots = max(hits, int(shots))
+        bullets_missed = max(0, shots - hits)
+        mosq_missed = max(0, int(mosq_missed))
+        acc = int(round((hits / shots) * 100)) if shots > 0 else 0
+
+        history = u.get("attemptHistory")
+        if not isinstance(history, list):
+            history = []
+
+        entry = {
+            "id": attempt_id or f"{now_ts}-{lvl}-{len(history)}",
+            "at": now_ts,
+            "level": lvl,
+            "result": result,
+            "hits": hits,
+            "shots": shots,
+            "bulletsMissed": bullets_missed,
+            "mosquitoesMissed": mosq_missed,
+            "accuracy": acc,
+            "stars": stars,
+            "score": score,
+        }
+
+        replaced = False
+        if attempt_id:
+            for i in range(len(history) - 1, -1, -1):
+                if isinstance(history[i], dict) and history[i].get("id") == attempt_id:
+                    history[i] = entry
+                    replaced = True
+                    break
+        if not replaced:
+            history.append(entry)
+
+        # Keep last 120 attempts per player to keep flat JSON compact
+        if len(history) > 120:
+            history = history[-120:]
+        u["attemptHistory"] = history
+
+        # Rebuild exact per-level stats summary from attemptHistory? Better: maintain incrementally
+        # or recompute when replacing so paused->cleared runs never double-count!
+        lstats = u.get("levelStats")
+        if not isinstance(lstats, dict):
+            lstats = {}
+        lk = str(lvl)
+        # Recompute this level's aggregate from history if we have entries for it,
+        # ensuring no double counting when updating an in-progress attemptId.
+        lvl_attempts = [h for h in history if isinstance(h, dict) and int(h.get("level", 0) or 0) == lvl]
+        if lvl_attempts:
+            cur_st = lstats.get(lk) if isinstance(lstats.get(lk), dict) else {}
+            lstats[lk] = {
+                "plays": max(len(lvl_attempts), int(cur_st.get("plays", 0)) if not replaced else len(lvl_attempts)),
+                "clears": sum(1 for h in lvl_attempts if h.get("result") == "cleared"),
+                "bestStars": max(
+                    int(cur_st.get("bestStars", 0)),
+                    max((int(h.get("stars", 0) or 0) for h in lvl_attempts), default=0),
+                ),
+                "hits": sum(int(h.get("hits", 0) or 0) for h in lvl_attempts),
+                "shots": sum(int(h.get("shots", 0) or 0) for h in lvl_attempts),
+                "bulletsMissed": sum(int(h.get("bulletsMissed", 0) or 0) for h in lvl_attempts),
+                "mosquitoesMissed": sum(int(h.get("mosquitoesMissed", 0) or 0) for h in lvl_attempts),
+                "bestScore": max(
+                    int(cur_st.get("bestScore", 0)),
+                    max((int(h.get("score", 0) or 0) for h in lvl_attempts), default=0),
+                ),
+            }
+            u["levelStats"] = lstats
+
+    def _compute_lb_entry(self, u: dict) -> dict:
+        prog = u.get("progress") if isinstance(u.get("progress"), dict) else {}
+        best_score = int(u.get("bestScore", 0))
+        levels_completed = int(u.get("levelsCompleted", 0))
+        highest_level = max(int(u.get("highestLevel", 0)), max(0, int(prog.get("level", 1)) - (0 if prog.get("inProgress") else 1)))
+
+        # Use accumulated level-complete accuracy when available, else fall back to legacy progress/career fields
+        hits = int(u.get("lbHits", 0)) or int(u.get("careerHits", 0)) or max(best_score, int(prog.get("score", 0)))
+        shots = int(u.get("lbShots", 0)) or int(u.get("careerShots", 0)) or int(prog.get("shotsFired", 0))
+        bullets_missed = max(0, shots - hits)
+        mosq_missed = int(u.get("totalMosquitoesMissed", 0)) or int(prog.get("mosquitoesMissed", 0))
+        acc_ratio = min(1.0, hits / shots) if shots > 0 else 0.0
+        accuracy = int(round(acc_ratio * 100))
+
+        stars_map = u.get("levelStars") if isinstance(u.get("levelStars"), dict) else {}
+        unique_stars = sum(int(v) for v in stars_map.values()) if stars_map else int(u.get("totalStars", 0))
+
+        # Smart fair composite rating: rewards level mastery + score + accuracy (confidence-scaled) + stars
+        confidence = min(1.0, shots / 15.0) if shots > 0 else 0.0
+        accuracy_bonus = int(round(acc_ratio * 600 * confidence))
+        rating = max(
+            0,
+            best_score * 20
+            + highest_level * 200
+            + levels_completed * 100
+            + accuracy_bonus
+            + unique_stars * 50,
+        )
+
+        return {
+            "username": u.get("username", ""),
+            "rating": rating,
+            "highestLevel": highest_level,
+            "levelsCompleted": levels_completed,
+            "totalPlays": int(u.get("totalPlays", 0)),
+            "accuracy": accuracy,
+            "bestScore": best_score,
+            "totalStars": unique_stars,
+            "totalHits": hits,
+            "totalShots": shots,
+            "bulletsMissed": bullets_missed,
+            "mosquitoesMissed": mosq_missed,
+            "hasPlayed": (
+                best_score > 0
+                or levels_completed > 0
+                or int(u.get("totalPlays", 0)) > 0
+                or shots > 0
+            ),
+        }
+
+    def _handle_leaderboard_player(self, raw_username: str):
+        target_cf = str(raw_username or "").strip().casefold()
+        if not target_cf:
+            return self._send_json(400, {"error": "Player name required"})
+
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            ranked = []
+            target_user = None
+            for u in users_data.get("users", []):
+                entry = self._compute_lb_entry(u)
+                if entry["hasPlayed"]:
+                    ranked.append(entry)
+                if u.get("username", "").casefold() == target_cf:
+                    target_user = u
+
+        if not target_user:
+            return self._send_json(404, {"error": "Player not found"})
+
+        ranked.sort(
+            key=lambda x: (x["rating"], x["highestLevel"], x["accuracy"], x["bestScore"]),
+            reverse=True,
+        )
+        rank_num = None
+        for idx, item in enumerate(ranked):
+            if item["username"].casefold() == target_cf:
+                rank_num = idx + 1
+                break
+
+        summary = self._compute_lb_entry(target_user)
+        summary["rank"] = rank_num
+        summary["lastPlayedAt"] = target_user.get("lastPlayedAt")
+        summary["createdAt"] = target_user.get("createdAt")
+
+        stars_map = target_user.get("levelStars") if isinstance(target_user.get("levelStars"), dict) else {}
+        lstats = target_user.get("levelStats") if isinstance(target_user.get("levelStats"), dict) else {}
+        level_keys = sorted(
+            {int(k) for k in list(lstats.keys()) + list(stars_map.keys()) if str(k).isdigit()}
+        )
+        level_breakdown = []
+        for lk_int in level_keys:
+            lk = str(lk_int)
+            st = lstats.get(lk) if isinstance(lstats.get(lk), dict) else {}
+            l_hits = int(st.get("hits", 0) or 0)
+            l_shots = int(st.get("shots", 0) or 0)
+            l_bmiss = int(st.get("bulletsMissed", max(0, l_shots - l_hits)) or 0)
+            l_mmiss = int(st.get("mosquitoesMissed", 0) or 0)
+            l_acc = int(round((l_hits / l_shots) * 100)) if l_shots > 0 else 0
+            level_breakdown.append({
+                "level": lk_int,
+                "plays": int(st.get("plays", 0) or (1 if lk in stars_map else 0)),
+                "clears": int(st.get("clears", 0) or (1 if lk in stars_map else 0)),
+                "bestStars": max(int(st.get("bestStars", 0) or 0), int(stars_map.get(lk, 0) or 0)),
+                "hits": l_hits,
+                "shots": l_shots,
+                "bulletsMissed": l_bmiss,
+                "mosquitoesMissed": l_mmiss,
+                "accuracy": l_acc,
+                "bestScore": int(st.get("bestScore", 0) or 0),
+            })
+
+        history = target_user.get("attemptHistory") if isinstance(target_user.get("attemptHistory"), list) else []
+        attempts = [h for h in reversed(history) if isinstance(h, dict)]
+
+        return self._send_json(
+            200,
+            {
+                "player": summary,
+                "levels": level_breakdown,
+                "attempts": attempts,
+                "playsByDay": target_user.get("playsByDay") if isinstance(target_user.get("playsByDay"), dict) else {},
+            },
+        )
+
+    def _handle_leaderboard(self):
+        me = self._get_current_user()
+        me_cf = me["username"].casefold() if me else ""
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            ranked = []
+            for u in users_data.get("users", []):
+                entry = self._compute_lb_entry(u)
+                if entry["hasPlayed"]:
+                    ranked.append(entry)
+
+        ranked.sort(
+            key=lambda x: (x["rating"], x["highestLevel"], x["accuracy"], x["bestScore"]),
+            reverse=True,
+        )
+        my_entry = None
+        for idx, item in enumerate(ranked):
+            item["rank"] = idx + 1
+            item["isMe"] = bool(me_cf and item["username"].casefold() == me_cf)
+            if item["isMe"]:
+                my_entry = item
+
+        return self._send_json(
+            200,
+            {
+                "leaderboard": ranked[:10],
+                "totalRanked": len(ranked),
+                "myEntry": my_entry,
+            },
+        )
+
+    def _handle_admin_export(self):
+        if not self._require_admin():
+            return
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            cfg = read_json(CONFIG_PATH, dict(DEFAULT_CONFIG))
+        return self._send_json(
+            200,
+            {
+                "exportedAt": int(time.time()),
+                "config": cfg,
+                "users": users_data.get("users", []),
+            },
+        )
+
+    def _handle_admin_import(self):
+        if not self._require_admin():
+            return
+        try:
+            body = self._read_json_body()
+        except Exception:
+            return self._send_json(400, {"error": "Invalid JSON backup"})
+
+        merged_users = 0
+        with LOCK:
+            if isinstance(body.get("users"), list):
+                users_data = read_json(USERS_PATH, {"users": []})
+                existing = users_data.get("users", [])
+                by_name = {u.get("username", "").casefold(): u for u in existing}
+                for incoming in body["users"]:
+                    if not isinstance(incoming, dict):
+                        continue
+                    uname = str(incoming.get("username", "")).strip()
+                    if not uname or not incoming.get("salt") or not incoming.get("hash"):
+                        continue
+                    key = uname.casefold()
+                    if key in by_name:
+                        # Non-destructive merge: keep higher stats/levels
+                        cur = by_name[key]
+                        if cur.get("role") == "admin":
+                            continue
+                        cur["bestScore"] = max(int(cur.get("bestScore", 0)), int(incoming.get("bestScore", 0)))
+                        cur["levelsCompleted"] = max(int(cur.get("levelsCompleted", 0)), int(incoming.get("levelsCompleted", 0)))
+                        cur["highestLevel"] = max(int(cur.get("highestLevel", 0)), int(incoming.get("highestLevel", 0)))
+                        cur["totalPlays"] = max(int(cur.get("totalPlays", 0)), int(incoming.get("totalPlays", 0)))
+                        cur["totalStars"] = max(int(cur.get("totalStars", 0)), int(incoming.get("totalStars", 0)))
+                        cur["careerHits"] = max(int(cur.get("careerHits", 0)), int(incoming.get("careerHits", 0)))
+                        cur["careerShots"] = max(int(cur.get("careerShots", 0)), int(incoming.get("careerShots", 0)))
+                        cur["lbHits"] = max(int(cur.get("lbHits", 0)), int(incoming.get("lbHits", 0)))
+                        cur["lbShots"] = max(int(cur.get("lbShots", 0)), int(incoming.get("lbShots", 0)))
+                        cur["totalMosquitoesMissed"] = max(
+                            int(cur.get("totalMosquitoesMissed", 0)),
+                            int(incoming.get("totalMosquitoesMissed", 0)),
+                        )
+                        if isinstance(incoming.get("levelStars"), dict):
+                            stars_map = cur.get("levelStars") if isinstance(cur.get("levelStars"), dict) else {}
+                            for lk, lv in incoming["levelStars"].items():
+                                try:
+                                    stars_map[str(lk)] = max(int(stars_map.get(str(lk), 0)), int(lv or 0))
+                                except (TypeError, ValueError):
+                                    pass
+                            cur["levelStars"] = stars_map
+                        if isinstance(incoming.get("attemptHistory"), list):
+                            cur_hist = cur.get("attemptHistory") if isinstance(cur.get("attemptHistory"), list) else []
+                            seen_ids = {h.get("id") for h in cur_hist if isinstance(h, dict) and h.get("id")}
+                            for h in incoming["attemptHistory"]:
+                                if isinstance(h, dict) and h.get("id") not in seen_ids:
+                                    cur_hist.append(h)
+                                    if h.get("id"):
+                                        seen_ids.add(h["id"])
+                            cur_hist.sort(key=lambda x: int(x.get("at", 0) or 0) if isinstance(x, dict) else 0)
+                            cur["attemptHistory"] = cur_hist[-120:]
+                        if isinstance(incoming.get("levelStats"), dict):
+                            cur_ls = cur.get("levelStats") if isinstance(cur.get("levelStats"), dict) else {}
+                            for lk, st in incoming["levelStats"].items():
+                                if isinstance(st, dict):
+                                    prev = cur_ls.get(str(lk)) if isinstance(cur_ls.get(str(lk)), dict) else {}
+                                    cur_ls[str(lk)] = {
+                                        "plays": max(int(prev.get("plays", 0)), int(st.get("plays", 0))),
+                                        "clears": max(int(prev.get("clears", 0)), int(st.get("clears", 0))),
+                                        "bestStars": max(int(prev.get("bestStars", 0)), int(st.get("bestStars", 0))),
+                                        "hits": max(int(prev.get("hits", 0)), int(st.get("hits", 0))),
+                                        "shots": max(int(prev.get("shots", 0)), int(st.get("shots", 0))),
+                                        "bulletsMissed": max(int(prev.get("bulletsMissed", 0)), int(st.get("bulletsMissed", 0))),
+                                        "mosquitoesMissed": max(int(prev.get("mosquitoesMissed", 0)), int(st.get("mosquitoesMissed", 0))),
+                                        "bestScore": max(int(prev.get("bestScore", 0)), int(st.get("bestScore", 0))),
+                                    }
+                            cur["levelStats"] = cur_ls
+                    else:
+                        existing.append(incoming)
+                        by_name[key] = incoming
+                    merged_users += 1
+                users_data["users"] = existing
+                write_json_atomic(USERS_PATH, users_data)
+
+            if isinstance(body.get("config"), dict):
+                cfg = read_json(CONFIG_PATH, dict(DEFAULT_CONFIG))
+                inc = body["config"]
+                if isinstance(inc.get("levels"), list) and inc["levels"]:
+                    cfg["levels"] = inc["levels"]
+                if "defaultTargetIncrement" in inc:
+                    cfg["defaultTargetIncrement"] = max(1, min(25, int(inc["defaultTargetIncrement"])))
+                write_json_atomic(CONFIG_PATH, cfg)
+
+        return self._send_json(200, {"ok": True, "mergedUsers": merged_users})
 
     def _handle_admin_list_users(self):
         if not self._require_admin():

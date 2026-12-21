@@ -29,6 +29,9 @@
           <span class="label">BEST</span>
           <span id="bestValue" class="value">0</span>
         </div>
+        <button id="leaderboardBtn" type="button" class="ink-btn icon-btn lb-btn" title="Top 10 Leaderboard">
+          <span aria-hidden="true">🏆</span>
+        </button>
         <button id="muteBtn" type="button" class="ink-btn icon-btn" aria-pressed="false" title="Toggle sound">
           <span id="muteIcon" aria-hidden="true">🔊</span>
         </button>
@@ -51,6 +54,7 @@
           <div id="meterFill" class="meter-fill"></div>
         </div>
         <span id="meterText" class="meter-text">0 / 5</span>
+        <span id="ammoBadge" class="ammo-pill empty" title="1 bullet per mosquito" aria-label="Bullets for current mosquito">● 0/1</span>
       </div>
 
       <!-- Brief floating notice (e.g. "Default password set to 1234") -->
@@ -92,7 +96,7 @@
           </div>
 
           <p class="controls-hint">
-            <span class="hint-desktop">Move mouse to aim • Click or Space to shoot</span>
+            <span class="hint-desktop">Hold &amp; aim on trackpad/mouse • Lift to shoot (or Space)</span>
             <span class="hint-mobile">Tap or drag anywhere to aim &amp; shoot</span>
           </p>
 
@@ -100,8 +104,51 @@
             <button id="nextLevelBtn" type="button" class="ink-btn primary big" hidden>Next Level</button>
             <button id="continueBtn" type="button" class="ink-btn primary big" hidden>Continue</button>
             <button id="overlayStartBtn" type="button" class="ink-btn primary big">Start Game</button>
+            <button id="overlayLbBtn" type="button" class="ink-btn">🏆 Leaderboard</button>
           </div>
           <p id="audioStatusMsg" class="audio-status" aria-live="polite"></p>
+        </div>
+      </div>
+
+      <!-- Top-10 Leaderboard Modal -->
+      <div id="leaderboardModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="lbModalTitle">
+        <div class="admin-panel lb-panel">
+          <div class="admin-header">
+            <h2 id="lbModalTitle" class="admin-title">🏆 Top 10 Leaderboard</h2>
+            <div class="audio-item-actions">
+              <button id="lbRefreshBtn" type="button" class="ink-btn mini-btn lb-refresh-btn" title="Refresh leaderboard">↻</button>
+              <button id="lbCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close leaderboard">×</button>
+            </div>
+          </div>
+          <p class="admin-desc small lb-formula">
+            1 bullet per mosquito • Tap any player name for full match history!
+          </p>
+          <div class="lb-table-head" aria-hidden="true">
+            <span class="lb-c-rank">#</span>
+            <span class="lb-c-name">Player</span>
+            <span class="lb-c-lvl">Lvl</span>
+            <span class="lb-c-hm">Hit/Miss</span>
+            <span class="lb-c-acc">Acc</span>
+            <span class="lb-c-score">Score</span>
+          </div>
+          <div id="lbList" class="lb-list"></div>
+          <p id="lbFooter" class="lb-footer" aria-live="polite"></p>
+        </div>
+      </div>
+
+      <!-- Detailed Player Gameplay Modal (opened by clicking any name on the Leaderboard) -->
+      <div id="playerDetailModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="pdTitle">
+        <div class="admin-panel pd-panel">
+          <div class="admin-header">
+            <div class="pd-header-left">
+              <button id="pdBackBtn" type="button" class="ink-btn mini-btn pd-back-btn" title="Back to leaderboard">←</button>
+              <h2 id="pdTitle" class="admin-title pd-title">Player Stats</h2>
+            </div>
+            <button id="pdCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close player details">×</button>
+          </div>
+          <div id="pdBody" class="pd-body">
+            <p class="admin-desc small">Loading player stats…</p>
+          </div>
         </div>
       </div>
 
@@ -323,6 +370,15 @@
                 </label>
                 <button type="submit" class="ink-btn primary full-w">Update Password</button>
               </form>
+              <hr class="soft-hr" />
+              <div class="inline-row">
+                <button id="exportBackupBtn" type="button" class="ink-btn flex-1">⬇ Export Backup JSON</button>
+                <input id="importBackupFile" type="file" accept="application/json,.json" hidden />
+                <button id="importBackupBtn" type="button" class="ink-btn flex-1">⬆ Import &amp; Merge</button>
+              </div>
+              <p class="admin-desc small">
+                Export saves all players, progress, and level settings. Import merges safely without wiping existing players.
+              </p>
               <hr class="soft-hr" />
               <button id="logoutBtn" type="button" class="ink-btn danger full-w">Sign Out</button>
             </section>

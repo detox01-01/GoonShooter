@@ -80,6 +80,9 @@
   const passwordForm = document.getElementById("passwordForm");
   const currentPwInput = document.getElementById("currentPwInput");
   const newPwInput = document.getElementById("newPwInput");
+  const exportBackupBtn = document.getElementById("exportBackupBtn");
+  const importBackupBtn = document.getElementById("importBackupBtn");
+  const importBackupFile = document.getElementById("importBackupFile");
   const logoutBtn = document.getElementById("logoutBtn");
 
   // State
@@ -258,6 +261,44 @@
     }
   });
 
+  exportBackupBtn?.addEventListener("click", async () => {
+    try {
+      const data = await api("/api/admin/export", { method: "GET" });
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `goon-shooter-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setFeedback(`Exported backup (${(data.users || []).length} user(s))!`);
+    } catch (err) {
+      setFeedback(err.message, true);
+    }
+  });
+
+  importBackupBtn?.addEventListener("click", () => importBackupFile?.click());
+  importBackupFile?.addEventListener("change", async () => {
+    const file = importBackupFile.files && importBackupFile.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await api("/api/admin/import", {
+        method: "POST",
+        body: JSON.stringify(parsed),
+      });
+      setFeedback(`Merged ${res.mergedUsers || 0} user record(s) safely!`);
+      await loadAdminData();
+    } catch (err) {
+      setFeedback(`Import failed: ${err.message}`, true);
+    } finally {
+      importBackupFile.value = "";
+    }
+  });
+
   adminCloseBtn.addEventListener("click", closeModal);
   adminModal.addEventListener("pointerdown", (ev) => {
     backdropPointerDown = ev.target === adminModal;
@@ -346,6 +387,10 @@
           if (!window.confirm(`Remove player "${u.username}" and their saved progress?`)) return;
           try {
             await api(`/api/admin/users/${encodeURIComponent(u.username)}`, { method: "DELETE" });
+            try {
+              localStorage.removeItem(`gs_progress_v1_${u.username.toLowerCase()}`);
+            } catch (_) {}
+            window.GoonGame?.onPlayerDeleted?.(u.username);
             setFeedback(`Removed player "${u.username}".`);
             await loadUsersActivity();
           } catch (err) {

@@ -48,6 +48,19 @@
   const overlayStartBtn = document.getElementById("overlayStartBtn");
   const nextLevelBtn = document.getElementById("nextLevelBtn");
   const continueBtn = document.getElementById("continueBtn");
+  const overlayLbBtn = document.getElementById("overlayLbBtn");
+  const leaderboardBtn = document.getElementById("leaderboardBtn");
+  const leaderboardModal = document.getElementById("leaderboardModal");
+  const lbRefreshBtn = document.getElementById("lbRefreshBtn");
+  const lbCloseBtn = document.getElementById("lbCloseBtn");
+  const lbList = document.getElementById("lbList");
+  const lbFooter = document.getElementById("lbFooter");
+  const playerDetailModal = document.getElementById("playerDetailModal");
+  const pdBackBtn = document.getElementById("pdBackBtn");
+  const pdCloseBtn = document.getElementById("pdCloseBtn");
+  const pdTitle = document.getElementById("pdTitle");
+  const pdBody = document.getElementById("pdBody");
+  const ammoBadge = document.getElementById("ammoBadge");
   const profileProgressVal = document.getElementById("profileProgressVal");
   const summaryStats = document.getElementById("summaryStats");
   const statHitsLabel = document.getElementById("statHitsLabel");
@@ -136,8 +149,10 @@
   let spawnTimer = 0.9;
   let encounterToken = 0;
   let startingWatchdog = 0;
-  let savedProgress = null; // { level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress }
+  let savedProgress = null; // { level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress, attemptId }
   let lastProgressSaveMs = 0;
+  let currentAttemptId = "";
+  let lastEmptyFeedbackMs = 0;
 
   // Strict single-mosquito Doppler encounter state machine
   // phase: "idle" | "starting" | "approach" | "flyby"
@@ -156,6 +171,7 @@
     phaseOffset: 0,
     speedFactor: 0, // 0..1 instantaneous Doppler zoom intensity
     escaped: false,
+    shotFired: false, // STRICTLY 1 bullet per mosquito!
   };
 
   // Aim & recoil state
@@ -499,6 +515,23 @@
       meterTrack.setAttribute("aria-valuemax", String(levelTarget));
       meterTrack.setAttribute("aria-valuenow", String(levelHits));
     }
+    updateAmmoHud();
+  }
+
+  function newAttemptId() {
+    return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function isShotReady() {
+    return running && encounter.phase === "flyby" && mosquitoes.length > 0 && !encounter.shotFired;
+  }
+
+  function updateAmmoHud() {
+    if (!ammoBadge) return;
+    const ready = isShotReady();
+    ammoBadge.textContent = ready ? "● 1/1" : "○ 0/1";
+    ammoBadge.classList.toggle("ready", ready);
+    ammoBadge.classList.toggle("empty", !ready);
   }
 
   function triggerMeterBump() {
@@ -516,7 +549,9 @@
     encounter.audioLevel = 0;
     encounter.speedFactor = 0;
     encounter.escaped = false;
+    encounter.shotFired = false;
     startingWatchdog = 0;
+    updateAmmoHud();
   }
 
   function progressKey() {
@@ -534,6 +569,8 @@
       shotsFired: Math.max(0, Number(snapshot.shotsFired) || 0),
       mosquitoesMissed: Math.max(0, Number(snapshot.mosquitoesMissed) || 0),
       inProgress: Boolean(snapshot.inProgress),
+      attemptId: snapshot.attemptId || currentAttemptId || "",
+      accountId: currentPlayer && currentPlayer.accountId ? String(currentPlayer.accountId) : "",
       updatedAt: Math.floor(Date.now() / 1000),
     };
 
@@ -595,6 +632,15 @@
         : `Saved at Level ${pLvl} • Target: ${pTgt} hits • Score: ${score}`;
       updateHud();
     } else {
+      level = 1;
+      levelTarget = getTargetForLevel(1);
+      levelHits = 0;
+      levelShots = 0;
+      levelMissed = 0;
+      score = 0;
+      shotsFired = 0;
+      mosquitoesMissed = 0;
+      currentAttemptId = "";
       if (continueBtn) continueBtn.hidden = true;
       overlayStartBtn.hidden = false;
       overlayStartBtn.textContent = "Start Game";
@@ -616,10 +662,12 @@
       score = Math.max(0, Number(resumeState.score) || 0);
       shotsFired = Math.max(0, Number(resumeState.shotsFired) || 0);
       mosquitoesMissed = Math.max(0, Number(resumeState.mosquitoesMissed) || 0);
+      currentAttemptId = resumeState.attemptId ? String(resumeState.attemptId) : newAttemptId();
     } else {
       levelHits = 0;
       levelShots = 0;
       levelMissed = 0;
+      currentAttemptId = newAttemptId();
       if (resetTotalScore) {
         score = 0;
         shotsFired = 0;
@@ -658,15 +706,15 @@
     overlayStartBtn.hidden = false;
 
     updateHud();
-    persistProgress({ level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress: true }, true);
+    persistProgress({ level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress: true, attemptId: currentAttemptId }, true);
     trackPlayerActivity("start", level);
   }
 
-  function trackPlayerActivity(event, lvl) {
+  function trackPlayerActivity(event, lvl, extra = {}) {
     if (!currentPlayer || !window.GoonAPI?.request) return;
     window.GoonAPI.request("/api/player/activity", {
       method: "POST",
-      body: JSON.stringify({ event, level: lvl }),
+      body: JSON.stringify({ event, level: lvl, ...extra }),
     }).catch(() => {});
   }
 
@@ -704,7 +752,6 @@
   function completeLevel() {
     running = false;
     levelCompleted = true;
-    trackPlayerActivity("level_complete", level);
     sound.stopMosquitoTaunt();
     resetEncounter();
     mosquitoes = [];
@@ -756,6 +803,14 @@
     } else if ((levelShots > 0 && levelHits / levelShots >= 0.32) || levelMissed <= 5) {
       stars = 2;
     }
+    trackPlayerActivity("level_complete", level, {
+      stars,
+      hits: levelHits,
+      shots: levelShots,
+      missed: levelMissed,
+      score,
+      attemptId: currentAttemptId,
+    });
 
     overlayTitle.textContent = `Level ${level} Complete!`;
     overlaySubtitle.textContent =
@@ -820,9 +875,20 @@
         shotsFired,
         mosquitoesMissed,
         inProgress: true,
+        attemptId: currentAttemptId,
       },
       true
     );
+
+    if (levelShots > 0 || levelHits > 0 || levelMissed > 0) {
+      trackPlayerActivity("level_attempt", level, {
+        hits: levelHits,
+        shots: levelShots,
+        missed: levelMissed,
+        score,
+        attemptId: currentAttemptId,
+      });
+    }
 
     const acc = levelShots > 0 ? Math.round((levelHits / levelShots) * 100) : 0;
     overlayTitle.textContent = "Round Paused!";
@@ -868,7 +934,7 @@
     } else {
       sound.playMissEscape();
     }
-    persistProgress({ level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress: true }, false);
+    persistProgress({ level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress: true, attemptId: currentAttemptId }, false);
   }
 
   function dopplerEase(u) {
@@ -963,6 +1029,7 @@
     const m = getSceneMetrics();
     const r = Math.max(22, 24 * m.scale);
     const fromLeft = encounter.fromLeft;
+    encounter.shotFired = false; // Reload fresh single bullet for this mosquito!
     mosquitoes = [
       {
         id: Math.random(),
@@ -976,6 +1043,7 @@
         seed: Math.floor(Math.random() * 1000),
       },
     ];
+    updateAmmoHud();
   }
 
   function fireShot(targetX, targetY) {
@@ -983,6 +1051,35 @@
     if (typeof targetX === "number" && typeof targetY === "number") {
       updateAimFromPoint(targetX, targetY);
     }
+
+    // Prevent rapid firing: strictly 1 bullet per active mosquito!
+    if (!isShotReady()) {
+      const nowMs = performance.now();
+      if (nowMs - lastEmptyFeedbackMs > 380) {
+        lastEmptyFeedbackMs = nowMs;
+        if (ammoBadge) {
+          ammoBadge.classList.remove("shake");
+          void ammoBadge.offsetWidth;
+          ammoBadge.classList.add("shake");
+        }
+        const mEmpty = getSceneMetrics();
+        const tipEmpty = getBumpTip(mEmpty);
+        popups.push({
+          x: tipEmpty.x + Math.cos(aimAngle) * 18 * mEmpty.scale,
+          y: tipEmpty.y + Math.sin(aimAngle) * 18 * mEmpty.scale - 10,
+          text: encounter.shotFired ? "1 SHOT ONLY!" : "WAIT FOR BUZZ!",
+          color: "#ff6e78",
+          life: 0.45,
+          maxLife: 0.45,
+          vy: -28,
+          scale: 0.72,
+        });
+      }
+      return;
+    }
+
+    encounter.shotFired = true;
+    updateAmmoHud();
 
     const m = getSceneMetrics();
     const tip = getBumpTip(m);
@@ -1165,7 +1262,7 @@
       return;
     }
 
-    persistProgress({ level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress: true }, true);
+    persistProgress({ level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress: true, attemptId: currentAttemptId }, true);
     spawnTimer = 1.1 + Math.random() * 1.25;
   }
 
@@ -1270,6 +1367,7 @@
             // Let the rest of the audio finish smoothly before onEnded resets encounter to idle
             encounter.phase = "tail";
             encounter.speedFactor = 0;
+            updateAmmoHud();
           }
         }
       } else if (encounter.phase === "tail") {
@@ -1928,16 +2026,17 @@
     const endY = tip.y + dy * tMax;
 
     // Soft glowing backing stroke so full-screen aim line pops cleanly on the night wall
+    const ready = isShotReady();
     ctx.save();
     ctx.lineDashOffset = -(elapsed * 44);
-    setInk("rgba(114, 180, 255, 0.22)", 5.0, [10, 10]);
+    setInk(ready ? "rgba(114, 180, 255, 0.22)" : "rgba(180, 190, 205, 0.10)", 5.0, [10, 10]);
     ctx.beginPath();
     ctx.moveTo(tip.x, tip.y);
     ctx.lineTo(endX, endY);
     ctx.stroke();
 
     // Crisp continuous dashed aiming line from bump tip all the way to the screen edge
-    setInk("rgba(255, 248, 225, 0.85)", 2.2, [10, 10]);
+    setInk(ready ? "rgba(255, 248, 225, 0.85)" : "rgba(220, 225, 232, 0.36)", 2.2, [10, 10]);
     ctx.beginPath();
     ctx.moveTo(tip.x, tip.y);
     ctx.lineTo(endX, endY);
@@ -1949,7 +2048,7 @@
     const rx = hasPointer ? aimX : tip.x + dx * 180 * m.scale;
     const ry = hasPointer ? Math.min(m.pivotY - 12, aimY) : tip.y + dy * 180 * m.scale;
     const cr = 13.5 * Math.max(0.85, m.scale);
-    setInk("#ff5c6a", 2.4);
+    setInk(ready ? "#ff5c6a" : "rgba(195, 205, 218, 0.55)", 2.4);
     wobbleEllipse(rx, ry, cr, cr, 71, 1.0, 14);
     ctx.stroke();
     wobbleLine(rx - cr - 6, ry, rx - 4, ry, 72, 0.6);
@@ -2964,10 +3063,8 @@
     activePointerId = ev.pointerId;
     canvas.setPointerCapture?.(ev.pointerId);
 
-    // Desktop click shoots immediately on pointerdown for snappy response!
-    if (ev.pointerType === "mouse" && running) {
-      fireShot(pt.x, pt.y);
-    }
+    // Wait until release (pointerup) on both desktop trackpad/mouse & mobile touch
+    // so you can hold, drag/fine-tune your aim, and lift to shoot accurately!
   });
 
   canvas.addEventListener("pointerup", (ev) => {
@@ -2983,8 +3080,8 @@
     const pt = canvasCoords(ev);
     updateAimFromPoint(pt.x, pt.y);
 
-    // Mobile/touch shoots on tap or drag release so aiming feels super intuitive
-    if (ev.pointerType !== "mouse" && running) {
+    // Both desktop (lift finger from trackpad / release mouse) and mobile (lift touch) shoot on release
+    if (running) {
       fireShot(pt.x, pt.y);
     }
     pointerDown = false;
@@ -3002,9 +3099,20 @@
     const tag = (ev.target && ev.target.tagName) || "";
     const adminOpen = !document.getElementById("adminModal")?.hidden;
     const loginOpen = playerLoginModal && !playerLoginModal.hidden;
-    if (adminOpen || loginOpen || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    const lbOpen = leaderboardModal && !leaderboardModal.hidden;
+    const pdOpen = playerDetailModal && !playerDetailModal.hidden;
+    if (ev.code === "Escape" && pdOpen) {
+      closePlayerDetail();
+      return;
+    }
+    if (ev.code === "Escape" && lbOpen) {
+      closeLeaderboard();
+      return;
+    }
+    if (adminOpen || loginOpen || lbOpen || pdOpen || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (ev.code === "Space" && running) {
       ev.preventDefault();
+      if (ev.repeat) return;
       fireShot();
     } else if (ev.code === "Enter" && !running) {
       startGame();
@@ -3028,7 +3136,7 @@
   // Auto-save mid-level progress when player leaves/hides tab
   window.addEventListener("pagehide", () => {
     if (running) {
-      persistProgress({ level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress: true }, true);
+      persistProgress({ level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress: true, attemptId: currentAttemptId }, true);
     }
   });
 
@@ -3085,20 +3193,53 @@
     }, durationMs);
   }
 
-  function setCurrentUser(user) {
+  function clearLocalProgressForUser(username) {
+    if (!username) return;
+    try {
+      localStorage.removeItem(`gs_progress_v1_${String(username).toLowerCase()}`);
+    } catch (_) {}
+  }
+
+  function resetInMemoryProgress() {
+    savedProgress = null;
+    level = 1;
+    levelTarget = getTargetForLevel(1);
+    levelHits = 0;
+    levelShots = 0;
+    levelMissed = 0;
+    score = 0;
+    shotsFired = 0;
+    mosquitoesMissed = 0;
+    currentAttemptId = "";
+    flyingTissues = [];
+    floorTissues = [];
+  }
+
+  function setCurrentUser(user, { isNewUser = false } = {}) {
     currentPlayer = user || null;
     if (currentPlayer) {
       if (playerNameText) playerNameText.textContent = currentPlayer.username;
       if (playerChip) playerChip.hidden = false;
-      if (typeof currentPlayer.bestScore === "number") {
-        best = currentPlayer.bestScore;
-        localStorage.setItem(STORAGE_KEY, String(best));
+      best = typeof currentPlayer.bestScore === "number" ? currentPlayer.bestScore : 0;
+      localStorage.setItem(STORAGE_KEY, String(best));
+
+      const myAccountId = currentPlayer.accountId ? String(currentPlayer.accountId) : "";
+      const srvProg = currentPlayer.progress || null;
+      let locProg = loadLocalProgress();
+
+      // Never revive stale localStorage progress from a deleted account that reused the same name!
+      const isStaleLocal =
+        isNewUser ||
+        (locProg && myAccountId && locProg.accountId && String(locProg.accountId) !== myAccountId) ||
+        (locProg && myAccountId && !locProg.accountId && !srvProg);
+      if (isStaleLocal) {
+        clearLocalProgressForUser(currentPlayer.username);
+        locProg = null;
       }
 
-      // Restore newest saved progress between server profile and localStorage mirror
-      const srvProg = currentPlayer.progress || null;
-      const locProg = loadLocalProgress();
-      if (srvProg && locProg) {
+      if (isNewUser) {
+        resetInMemoryProgress();
+      } else if (srvProg && locProg) {
         savedProgress = (srvProg.updatedAt || 0) >= (locProg.updatedAt || 0) ? srvProg : locProg;
       } else {
         savedProgress = srvProg || locProg || null;
@@ -3108,13 +3249,23 @@
       renderIdleOverlayFromProgress();
       updateHud();
     } else {
-      savedProgress = null;
+      resetInMemoryProgress();
+      best = 0;
       if (playerChip) playerChip.hidden = true;
+      renderIdleOverlayFromProgress();
+      updateHud();
       if (playerLoginModal) {
         playerLoginModal.hidden = false;
         playerLoginError.textContent = "";
         playerNicknameInput?.focus();
       }
+    }
+  }
+
+  function onPlayerDeleted(username) {
+    clearLocalProgressForUser(username);
+    if (currentPlayer && currentPlayer.username.toLowerCase() === String(username || "").toLowerCase()) {
+      setCurrentUser(null);
     }
   }
 
@@ -3160,7 +3311,7 @@
               return d;
             })();
         playerPasswordInput.value = "";
-        setCurrentUser(data.user);
+        setCurrentUser(data.user, { isNewUser: Boolean(data.created) });
 
         if (data.created && data.usedDefaultPassword) {
           showPlayerNotice(`Welcome ${data.user.username}! No password entered — your password is set to 1234.`, 6500);
@@ -3217,10 +3368,338 @@
     });
   }
 
+  // ---------------------------------------------------------
+  // Top-10 Leaderboard Modal
+  // ---------------------------------------------------------
+  function medalForRank(r) {
+    if (r === 1) return "🥇";
+    if (r === 2) return "🥈";
+    if (r === 3) return "🥉";
+    return `#${r}`;
+  }
+
+  function formatAttemptTime(tsSec) {
+    if (!tsSec) return "—";
+    try {
+      const d = new Date(tsSec * 1000);
+      return d.toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } catch (_) {
+      return "—";
+    }
+  }
+
+  function appendStatBox(parent, label, value, tone = "") {
+    const box = document.createElement("div");
+    box.className = "pd-stat";
+    const k = document.createElement("span");
+    k.className = "pd-stat-k";
+    k.textContent = label;
+    const v = document.createElement("span");
+    v.className = `pd-stat-v${tone ? ` ${tone}` : ""}`;
+    v.textContent = String(value);
+    box.appendChild(k);
+    box.appendChild(v);
+    parent.appendChild(box);
+  }
+
+  async function openPlayerDetail(username) {
+    if (!playerDetailModal || !pdBody || !pdTitle) return;
+    pdTitle.textContent = username;
+    pdBody.innerHTML = "";
+    const loading = document.createElement("p");
+    loading.className = "admin-desc small";
+    loading.textContent = "Loading player gameplay history…";
+    pdBody.appendChild(loading);
+    playerDetailModal.hidden = false;
+
+    try {
+      const url = `/api/leaderboard/player/${encodeURIComponent(username)}`;
+      const data = window.GoonAPI?.request
+        ? await window.GoonAPI.request(url, { method: "GET" })
+        : await (await fetch(url, { cache: "no-store" })).json();
+
+      const p = data.player || {};
+      const levels = Array.isArray(data.levels) ? data.levels : [];
+      const attempts = Array.isArray(data.attempts) ? data.attempts : [];
+
+      pdTitle.textContent = p.rank ? `${medalForRank(p.rank)} ${p.username}` : (p.username || username);
+      pdBody.innerHTML = "";
+
+      // Summary grid
+      const grid = document.createElement("div");
+      grid.className = "pd-summary-grid";
+      appendStatBox(grid, "Score", p.rating ?? 0, "accent");
+      appendStatBox(grid, "Accuracy", p.totalShots > 0 ? `${p.accuracy}%` : "—");
+      appendStatBox(grid, "Hits", p.totalHits ?? 0, "good");
+      appendStatBox(grid, "Bullets Missed", p.bulletsMissed ?? 0, "bad");
+      appendStatBox(grid, "Total Shots", p.totalShots ?? 0);
+      appendStatBox(grid, "Best Level", `Lvl ${p.highestLevel ?? 0}`);
+      appendStatBox(grid, "Level Clears", p.levelsCompleted ?? 0);
+      appendStatBox(grid, "Total Plays", p.totalPlays ?? 0);
+      appendStatBox(grid, "Stars", `★${p.totalStars ?? 0}`);
+      appendStatBox(grid, "Mosq. Escaped", p.mosquitoesMissed ?? 0);
+      pdBody.appendChild(grid);
+
+      // Per-level breakdown table
+      const lvlHeading = document.createElement("h3");
+      lvlHeading.className = "pd-section-title";
+      lvlHeading.textContent = "Per-Level Breakdown";
+      pdBody.appendChild(lvlHeading);
+
+      if (levels.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "pd-empty-note";
+        empty.textContent = "No per-level stats recorded yet for this player.";
+        pdBody.appendChild(empty);
+      } else {
+        const tbl = document.createElement("table");
+        tbl.className = "pd-level-table";
+        tbl.innerHTML = "<thead><tr><th>Lvl</th><th>Plays</th><th>Clears</th><th>Hits</th><th>Miss</th><th>Acc</th><th>Best ★</th></tr></thead>";
+        const tbody = document.createElement("tbody");
+        for (const lv of levels) {
+          const tr = document.createElement("tr");
+          const cells = [
+            [`Lvl ${lv.level}`, ""],
+            [lv.plays, ""],
+            [lv.clears, ""],
+            [lv.hits, "lb-hit-num"],
+            [lv.bulletsMissed, "lb-miss-num"],
+            [lv.shots > 0 ? `${lv.accuracy}%` : "—", ""],
+            [lv.bestStars > 0 ? `★${lv.bestStars}` : "—", ""],
+          ];
+          cells.forEach(([txt, cls]) => {
+            const td = document.createElement("td");
+            td.textContent = String(txt);
+            if (cls) td.className = cls;
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        }
+        tbl.appendChild(tbody);
+        pdBody.appendChild(tbl);
+      }
+
+      // Full attempt history
+      const histHeading = document.createElement("h3");
+      histHeading.className = "pd-section-title";
+      histHeading.textContent = `Match History (${attempts.length})`;
+      pdBody.appendChild(histHeading);
+
+      if (attempts.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "pd-empty-note";
+        empty.textContent = "Detailed per-attempt history records automatically for every game played after this update.";
+        pdBody.appendChild(empty);
+      } else {
+        const list = document.createElement("div");
+        list.className = "pd-attempts";
+        for (const at of attempts) {
+          const card = document.createElement("div");
+          const res = at.result === "cleared" ? "cleared" : "stopped";
+          card.className = `pd-attempt ${res}`;
+
+          const top = document.createElement("div");
+          top.className = "pd-attempt-top";
+
+          const left = document.createElement("span");
+          const starsTxt = res === "cleared" && at.stars > 0 ? ` ${"★".repeat(at.stars)}` : "";
+          left.textContent = `Level ${at.level}${starsTxt}`;
+
+          const badge = document.createElement("span");
+          badge.className = `pd-attempt-badge ${res}`;
+          badge.textContent = res === "cleared" ? "Cleared" : "Stopped";
+
+          const timeEl = document.createElement("span");
+          timeEl.className = "pd-attempt-time";
+          timeEl.textContent = formatAttemptTime(at.at);
+
+          const leftWrap = document.createElement("span");
+          leftWrap.style.display = "inline-flex";
+          leftWrap.style.alignItems = "center";
+          leftWrap.style.gap = "6px";
+          leftWrap.appendChild(left);
+          leftWrap.appendChild(badge);
+          top.appendChild(leftWrap);
+          top.appendChild(timeEl);
+
+          const metrics = document.createElement("div");
+          metrics.className = "pd-attempt-metrics";
+          const pairs = [
+            ["Hits", at.hits ?? 0],
+            ["Shots", at.shots ?? 0],
+            ["Bullets Missed", at.bulletsMissed ?? Math.max(0, (at.shots || 0) - (at.hits || 0))],
+            ["Acc", at.shots > 0 ? `${at.accuracy ?? 0}%` : "—"],
+            ["Mosq. Escaped", at.mosquitoesMissed ?? 0],
+            ["Score", at.score ?? 0],
+          ];
+          pairs.forEach(([lbl, val]) => {
+            const sp = document.createElement("span");
+            sp.textContent = `${lbl}: `;
+            const st = document.createElement("strong");
+            st.textContent = String(val);
+            sp.appendChild(st);
+            metrics.appendChild(sp);
+          });
+
+          card.appendChild(top);
+          card.appendChild(metrics);
+          list.appendChild(card);
+        }
+        pdBody.appendChild(list);
+      }
+    } catch (err) {
+      pdBody.innerHTML = "";
+      const e = document.createElement("p");
+      e.className = "pd-empty-note";
+      e.textContent = `Could not load player details: ${err.message}`;
+      pdBody.appendChild(e);
+    }
+  }
+
+  function closePlayerDetail() {
+    if (playerDetailModal) playerDetailModal.hidden = true;
+  }
+
+  async function renderLeaderboard() {
+    if (!lbList) return;
+    lbList.innerHTML = "";
+    if (lbFooter) lbFooter.textContent = "Loading rankings…";
+
+    try {
+      const data = window.GoonAPI?.request
+        ? await window.GoonAPI.request("/api/leaderboard", { method: "GET" })
+        : await (await fetch("/api/leaderboard", { cache: "no-store" })).json();
+
+      const rows = Array.isArray(data.leaderboard) ? data.leaderboard : [];
+      for (let slot = 1; slot <= 10; slot++) {
+        const entry = rows[slot - 1];
+        const row = document.createElement("div");
+
+        if (!entry) {
+          row.className = "lb-row empty";
+          row.innerHTML = `<span class="lb-c-rank">#${slot}</span><span class="lb-c-name">Open spot — play to claim!</span><span class="lb-c-lvl">—</span><span class="lb-c-hm">—</span><span class="lb-c-acc">—</span><span class="lb-c-score">—</span>`;
+          lbList.appendChild(row);
+          continue;
+        }
+
+        row.className = `lb-row${slot <= 3 ? ` rank-${slot}` : ""}${entry.isMe ? " is-me" : ""}`;
+        row.title = `View full gameplay history for ${entry.username}`;
+
+        const rankEl = document.createElement("span");
+        rankEl.className = "lb-c-rank";
+        rankEl.textContent = medalForRank(entry.rank || slot);
+
+        const nameEl = document.createElement("span");
+        nameEl.className = "lb-c-name";
+        const nameBtn = document.createElement("button");
+        nameBtn.type = "button";
+        nameBtn.className = "lb-name-btn";
+        const nameTxt = document.createElement("span");
+        nameTxt.className = "lb-name-txt";
+        nameTxt.textContent = entry.username; // safe textContent for arbitrary slang/characters
+        nameBtn.appendChild(nameTxt);
+        nameBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          openPlayerDetail(entry.username);
+        });
+        nameEl.appendChild(nameBtn);
+        if (entry.isMe) {
+          const you = document.createElement("span");
+          you.className = "lb-you-pill";
+          you.textContent = "YOU";
+          nameEl.appendChild(you);
+        }
+
+        const lvlEl = document.createElement("span");
+        lvlEl.className = "lb-c-lvl";
+        lvlEl.textContent = `Lvl ${entry.highestLevel}`;
+        if (entry.totalStars > 0) {
+          const stSub = document.createElement("span");
+          stSub.className = "lb-stars-sub";
+          stSub.textContent = `★${entry.totalStars}`;
+          lvlEl.appendChild(stSub);
+        }
+
+        const hmEl = document.createElement("span");
+        hmEl.className = "lb-c-hm";
+        const hSpan = document.createElement("span");
+        hSpan.className = "lb-hit-num";
+        hSpan.textContent = String(entry.totalHits ?? 0);
+        const sep = document.createTextNode("/");
+        const mSpan = document.createElement("span");
+        mSpan.className = "lb-miss-num";
+        mSpan.textContent = String(entry.bulletsMissed ?? 0);
+        hmEl.appendChild(hSpan);
+        hmEl.appendChild(sep);
+        hmEl.appendChild(mSpan);
+        hmEl.title = `${entry.totalHits ?? 0} hits, ${entry.bulletsMissed ?? 0} bullets missed`;
+
+        const accEl = document.createElement("span");
+        accEl.className = "lb-c-acc";
+        accEl.textContent = entry.totalShots > 0 ? `${entry.accuracy}%` : "—";
+
+        const scoreEl = document.createElement("span");
+        scoreEl.className = "lb-c-score";
+        scoreEl.textContent = String(entry.rating);
+
+        row.addEventListener("click", () => openPlayerDetail(entry.username));
+        row.appendChild(rankEl);
+        row.appendChild(nameEl);
+        row.appendChild(lvlEl);
+        row.appendChild(hmEl);
+        row.appendChild(accEl);
+        row.appendChild(scoreEl);
+        lbList.appendChild(row);
+      }
+
+      if (lbFooter) {
+        const total = data.totalRanked || rows.length;
+        if (data.myEntry && data.myEntry.rank > 10) {
+          lbFooter.textContent = `Your rank: #${data.myEntry.rank} of ${total} (${data.myEntry.rating} pts)`;
+        } else {
+          const suffix = window.GoonAPI?.isStaticMode?.() ? " • Saved in this browser" : "";
+          lbFooter.textContent = `${total} ranked player${total === 1 ? "" : "s"}${suffix}`;
+        }
+      }
+    } catch (err) {
+      if (lbFooter) lbFooter.textContent = `Could not load leaderboard: ${err.message}`;
+    }
+  }
+
+  function openLeaderboard() {
+    if (!leaderboardModal) return;
+    leaderboardModal.hidden = false;
+    renderLeaderboard();
+  }
+
+  function closeLeaderboard() {
+    closePlayerDetail();
+    if (leaderboardModal) leaderboardModal.hidden = true;
+  }
+
+  leaderboardBtn?.addEventListener("click", openLeaderboard);
+  overlayLbBtn?.addEventListener("click", openLeaderboard);
+  lbRefreshBtn?.addEventListener("click", renderLeaderboard);
+  lbCloseBtn?.addEventListener("click", closeLeaderboard);
+  leaderboardModal?.addEventListener("click", (ev) => {
+    if (ev.target === leaderboardModal) closeLeaderboard();
+  });
+  pdBackBtn?.addEventListener("click", closePlayerDetail);
+  pdCloseBtn?.addEventListener("click", closePlayerDetail);
+  playerDetailModal?.addEventListener("click", (ev) => {
+    if (ev.target === playerDetailModal) closePlayerDetail();
+  });
+
   window.GoonGame = {
     applyConfig,
     reloadAudio: () => sound.reloadFolders(),
     setCurrentUser,
+    onPlayerDeleted,
   };
 
   updateHud();

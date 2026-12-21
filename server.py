@@ -241,17 +241,20 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             sess = sessions.get(th)
             if not sess:
                 return None
-            # Include current personal bestScore from users.json
+            # Include current personal bestScore & saved progress from users.json
             best_score = 0
+            progress = None
             users_data = read_json(USERS_PATH, {"users": []})
             for u in users_data.get("users", []):
                 if u.get("username", "").casefold() == sess["username"].casefold():
                     best_score = int(u.get("bestScore", 0))
+                    progress = u.get("progress")
                     break
             return {
                 "username": sess["username"],
                 "role": sess.get("role", "player"),
                 "bestScore": best_score,
+                "progress": progress,
             }
 
     def _require_admin(self) -> dict | None:
@@ -332,6 +335,8 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             return self._handle_change_password()
         if path == "/api/player/score":
             return self._handle_save_score()
+        if path == "/api/player/progress":
+            return self._handle_save_progress()
         if path == "/api/player/activity":
             return self._handle_player_activity()
         if path.startswith("/api/audio/"):
@@ -364,6 +369,10 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/face":
             return self._handle_face_delete()
+
+        if path.startswith("/api/admin/users/"):
+            target_username = path[len("/api/admin/users/"):]
+            return self._handle_admin_delete_user(target_username)
 
         return self._send_json(404, {"error": "Not found"})
 
@@ -463,6 +472,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             "username": matched["username"],
             "role": matched.get("role", "player"),
             "bestScore": int(matched.get("bestScore", 0)),
+            "progress": matched.get("progress"),
         }
         cookie_val = f"{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SEC}"
         return self._send_json(
@@ -498,6 +508,51 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                     break
 
         return self._send_json(200, {"bestScore": best})
+
+    def _handle_save_progress(self):
+        user = self._get_current_user()
+        if not user:
+            return self._send_json(401, {"error": "Login required"})
+        try:
+            body = self._read_json_body()
+            lvl = max(1, min(999, int(body.get("level", 1))))
+            lvl_hits = max(0, min(9999, int(body.get("levelHits", 0))))
+            lvl_shots = max(0, min(99999, int(body.get("levelShots", 0))))
+            lvl_missed = max(0, min(99999, int(body.get("levelMissed", 0))))
+            total_score = max(0, min(1_000_000, int(body.get("score", 0))))
+            total_shots = max(0, min(1_000_000, int(body.get("shotsFired", 0))))
+            total_missed = max(0, min(1_000_000, int(body.get("mosquitoesMissed", 0))))
+            in_progress = bool(body.get("inProgress", False))
+        except Exception:
+            return self._send_json(400, {"error": "Invalid progress payload"})
+
+        now_ts = int(time.time())
+        progress = {
+            "level": lvl,
+            "levelHits": lvl_hits,
+            "levelShots": lvl_shots,
+            "levelMissed": lvl_missed,
+            "score": total_score,
+            "shotsFired": total_shots,
+            "mosquitoesMissed": total_missed,
+            "inProgress": in_progress,
+            "updatedAt": now_ts,
+        }
+
+        best = user["bestScore"]
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            for u in users_data.get("users", []):
+                if u.get("username", "").casefold() == user["username"].casefold():
+                    u["progress"] = progress
+                    if total_score > int(u.get("bestScore", 0)):
+                        u["bestScore"] = total_score
+                    best = int(u.get("bestScore", 0))
+                    u["lastPlayedAt"] = now_ts
+                    write_json_atomic(USERS_PATH, users_data)
+                    break
+
+        return self._send_json(200, {"ok": True, "progress": progress, "bestScore": best})
 
     def _handle_player_activity(self):
         user = self._get_current_user()
@@ -571,6 +626,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                         "totalPlays": int(u.get("totalPlays", 0)),
                         "levelsCompleted": levels_done,
                         "highestLevel": int(u.get("highestLevel", 0)),
+                        "currentLevel": int((u.get("progress") or {}).get("level", 1)),
                         "bestScore": int(u.get("bestScore", 0)),
                     }
                 )
@@ -588,6 +644,38 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 "users": safe_users,
             },
         )
+
+    def _handle_admin_delete_user(self, raw_username: str):
+        if not self._require_admin():
+            return
+        username = raw_username.strip()
+        if not username:
+            return self._send_json(400, {"error": "Username is required"})
+
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            users = users_data.get("users", [])
+            target = None
+            for u in users:
+                if u.get("username", "").casefold() == username.casefold():
+                    target = u
+                    break
+            if not target:
+                return self._send_json(404, {"error": "User not found"})
+            if target.get("role") == "admin":
+                return self._send_json(400, {"error": "Cannot delete admin account"})
+
+            removed_name = target["username"]
+            users_data["users"] = [u for u in users if u is not target]
+            write_json_atomic(USERS_PATH, users_data)
+
+            # Immediately invalidate any active sessions for the removed player
+            sessions = load_active_sessions()
+            pruned = {k: v for k, v in sessions.items() if v.get("username", "").casefold() != removed_name.casefold()}
+            if len(pruned) != len(sessions):
+                write_json_atomic(SESSIONS_PATH, {"sessions": pruned})
+
+        return self._send_json(200, {"ok": True, "removed": removed_name})
 
     def _handle_logout(self):
         token = self._get_session_token()

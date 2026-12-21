@@ -198,9 +198,18 @@ class SoundEngine {
     if (!this.ctx) this.unlock();
     if (!this.ctx) return null;
     try {
-      const resp = await fetch(url, { cache: "no-cache" });
-      if (!resp.ok) return null;
-      const arr = await resp.arrayBuffer();
+      let arr;
+      if (url.startsWith("local://")) {
+        const clipMap = window.GoonAPI?.getLocalAudioClipMap ? await window.GoonAPI.getLocalAudioClipMap() : {};
+        const dataUrl = clipMap[url];
+        if (!dataUrl) return null;
+        const binResp = await fetch(dataUrl);
+        arr = await binResp.arrayBuffer();
+      } else {
+        const resp = await fetch(url, { cache: "no-cache" });
+        if (!resp.ok) return null;
+        arr = await resp.arrayBuffer();
+      }
       const decoded = await this.ctx.decodeAudioData(arr.slice(0));
       this.bufferCache.set(url, decoded);
       let meta = null;
@@ -249,14 +258,27 @@ class SoundEngine {
         // Fine if manifest missing or file://
       }
 
-      // 2. Auto-scan folders on local dev servers (drag & drop MP3s with zero config!)
+      // 2. Include any browser-saved local:// clips uploaded in static/Vercel mode
+      if (window.GoonAPI?.getLocalAudioClipMap) {
+        try {
+          const clipMap = await window.GoonAPI.getLocalAudioClipMap();
+          for (const keyUrl of Object.keys(clipMap)) {
+            const cat = keyUrl.slice("local://".length).split("/")[0];
+            if (sets[cat]) sets[cat].add(keyUrl);
+          }
+        } catch (_) {}
+      }
+
+      // 3. Auto-scan folders on local dev servers (skip on static hosts like Vercel to avoid extra 404s)
       const folderKeys = ["buzz", "hit", "miss", "shoot"];
-      await Promise.all(
-        folderKeys.map(async (key) => {
-          const discovered = await this._scanFolderListing(`audio/${key}`);
-          for (const url of discovered) sets[key].add(url);
-        })
-      );
+      if (!window.GoonAPI?.isStaticMode?.()) {
+        await Promise.all(
+          folderKeys.map(async (key) => {
+            const discovered = await this._scanFolderListing(`audio/${key}`);
+            for (const url of discovered) sets[key].add(url);
+          })
+        );
+      }
 
       // Ensure buzz1.mp3 is always included first if available
       if (sets.buzz.size === 0) {
@@ -423,45 +445,50 @@ class SoundEngine {
     }
 
     if (buffer && meta && this.ctx) {
-      const src = this.ctx.createBufferSource();
-      src.buffer = buffer;
-      src.loop = false;
+      try {
+        const src = this.ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = false;
 
-      const gain = this.ctx.createGain();
-      gain.gain.value = 0.95;
+        const gain = this.ctx.createGain();
+        gain.gain.value = 0.95;
 
-      let panner = null;
-      if (typeof this.ctx.createStereoPanner === "function") {
-        panner = this.ctx.createStereoPanner();
-        panner.pan.value = startPan;
-        src.connect(panner);
-        panner.connect(gain);
-      } else {
-        src.connect(gain);
-      }
-      gain.connect(this.masterGain);
-
-      this.activeSource = src;
-      this.activePanner = panner;
-      this.activeGain = gain;
-      this.activeMeta = meta;
-      this.activeStartTime = this.ctx.currentTime;
-      this.activeDuration = meta.duration;
-      this.activePeakTime = meta.peakTime;
-      this.activeMode = "buffer";
-
-      src.onended = () => {
-        if (this.activeSource === src) {
-          this._finishActiveTaunt();
+        let panner = null;
+        if (typeof this.ctx.createStereoPanner === "function") {
+          panner = this.ctx.createStereoPanner();
+          panner.pan.value = startPan;
+          src.connect(panner);
+          panner.connect(gain);
+        } else {
+          src.connect(gain);
         }
-      };
+        gain.connect(this.masterGain);
 
-      src.start(0);
-      return {
-        duration: meta.duration,
-        peakTime: meta.peakTime,
-        mode: "buffer",
-      };
+        this.activeSource = src;
+        this.activePanner = panner;
+        this.activeGain = gain;
+        this.activeMeta = meta;
+        this.activeStartTime = this.ctx.currentTime;
+        this.activeDuration = meta.duration;
+        this.activePeakTime = meta.peakTime;
+        this.activeMode = "buffer";
+
+        src.onended = () => {
+          if (this.activeSource === src) {
+            this._finishActiveTaunt();
+          }
+        };
+
+        src.start(0);
+        return {
+          duration: meta.duration,
+          peakTime: meta.peakTime,
+          mode: "buffer",
+        };
+      } catch (err) {
+        console.warn("Buffer playback error, falling back to synth:", err);
+        this._clearActiveNodes();
+      }
     }
 
     // Fallback: HTMLAudioElement for direct file:// opening

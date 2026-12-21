@@ -21,6 +21,7 @@
   const loginError = document.getElementById("loginError");
   const adminDashboard = document.getElementById("adminDashboard");
   const adminFeedback = document.getElementById("adminFeedback");
+  const staticModeBanner = document.getElementById("staticModeBanner");
 
   const tabBtns = Array.from(document.querySelectorAll(".tab-btn"));
   const tabPanes = {
@@ -107,6 +108,13 @@
   }
 
   async function api(url, opts = {}) {
+    if (window.GoonAPI?.request) {
+      const data = await window.GoonAPI.request(url, opts);
+      if (staticModeBanner) {
+        staticModeBanner.hidden = !window.GoonAPI.isStaticMode();
+      }
+      return data;
+    }
     const resp = await fetch(url, {
       credentials: "same-origin",
       headers: {
@@ -183,7 +191,9 @@
           sctx.clearRect(0, 0, stickerCanvas.width, stickerCanvas.height);
           sctx.drawImage(img, 0, 0, stickerCanvas.width, stickerCanvas.height);
         };
-        img.src = `${currentConfig.faceSticker}?v=${currentConfig.faceVersion || Date.now()}`;
+        img.src = currentConfig.faceSticker.startsWith("data:")
+          ? currentConfig.faceSticker
+          : `${currentConfig.faceSticker}?v=${currentConfig.faceVersion || Date.now()}`;
       } else {
         renderStickerEditor();
       }
@@ -319,11 +329,34 @@
       const nick = document.createElement("span");
       nick.className = "user-nick";
       nick.textContent = u.username; // safe textContent for arbitrary slang/characters
+      const roleWrap = document.createElement("div");
+      roleWrap.className = "audio-item-actions";
       const role = document.createElement("span");
       role.className = `role-pill${u.role === "admin" ? " admin" : ""}`;
       role.textContent = u.role === "admin" ? "ADMIN" : "PLAYER";
+      roleWrap.appendChild(role);
+
+      if (u.role !== "admin") {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "ink-btn mini-btn";
+        delBtn.textContent = "Remove";
+        delBtn.title = `Remove player ${u.username}`;
+        delBtn.addEventListener("click", async () => {
+          if (!window.confirm(`Remove player "${u.username}" and their saved progress?`)) return;
+          try {
+            await api(`/api/admin/users/${encodeURIComponent(u.username)}`, { method: "DELETE" });
+            setFeedback(`Removed player "${u.username}".`);
+            await loadUsersActivity();
+          } catch (err) {
+            setFeedback(err.message, true);
+          }
+        });
+        roleWrap.appendChild(delBtn);
+      }
+
       head.appendChild(nick);
-      head.appendChild(role);
+      head.appendChild(roleWrap);
       card.appendChild(head);
 
       const grid = document.createElement("div");
@@ -358,6 +391,11 @@
         const hiInfo = document.createElement("span");
         hiInfo.textContent = `Highest cleared: Lvl ${u.highestLevel}`;
         meta.appendChild(hiInfo);
+      }
+      if (u.currentLevel && u.currentLevel > 1) {
+        const curInfo = document.createElement("span");
+        curInfo.textContent = `Saved at: Lvl ${u.currentLevel}`;
+        meta.appendChild(curInfo);
       }
       if (u.lastPlayedAt) {
         const lp = document.createElement("span");
@@ -522,8 +560,13 @@
       playBtn.className = "ink-btn icon-btn";
       playBtn.textContent = "▶";
       playBtn.title = "Preview";
-      playBtn.addEventListener("click", () => {
-        adminAudioPreview.src = `${relPath}?v=${Date.now()}`;
+      playBtn.addEventListener("click", async () => {
+        if (relPath.startsWith("local://") && window.GoonAPI?.getLocalAudioClipMap) {
+          const clipMap = await window.GoonAPI.getLocalAudioClipMap();
+          if (clipMap[relPath]) adminAudioPreview.src = clipMap[relPath];
+        } else {
+          adminAudioPreview.src = `${relPath}?v=${Date.now()}`;
+        }
         adminAudioPreview.play().catch(() => {});
       });
 

@@ -47,6 +47,8 @@
   const overlaySubtitle = document.getElementById("overlaySubtitle");
   const overlayStartBtn = document.getElementById("overlayStartBtn");
   const nextLevelBtn = document.getElementById("nextLevelBtn");
+  const continueBtn = document.getElementById("continueBtn");
+  const profileProgressVal = document.getElementById("profileProgressVal");
   const summaryStats = document.getElementById("summaryStats");
   const statHitsLabel = document.getElementById("statHitsLabel");
   const statHits = document.getElementById("statHits");
@@ -133,6 +135,9 @@
   let levelCompleted = false;
   let spawnTimer = 0.9;
   let encounterToken = 0;
+  let startingWatchdog = 0;
+  let savedProgress = null; // { level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress }
+  let lastProgressSaveMs = 0;
 
   // Strict single-mosquito Doppler encounter state machine
   // phase: "idle" | "starting" | "approach" | "flyby"
@@ -436,9 +441,10 @@
       overlaySubtitle.textContent = `Listen for the buzz… hit ${levelTarget} mosquitoes to clear Level ${level}!`;
     }
 
-    // Load or clear WhatsApp-style cutout face sticker
+    // Load or clear WhatsApp-style cutout face sticker (never append ?v= to data: URLs)
     if (serverConfig.faceSticker) {
-      const src = `${serverConfig.faceSticker}?v=${serverConfig.faceVersion || 1}`;
+      const raw = String(serverConfig.faceSticker);
+      const src = raw.startsWith("data:") ? raw : `${raw}?v=${serverConfig.faceVersion || 1}`;
       if (src !== loadedFaceSrc) {
         loadedFaceSrc = src;
         const img = new Image();
@@ -460,12 +466,12 @@
 
   async function fetchServerConfig() {
     try {
-      const resp = await fetch("/api/config", { cache: "no-store" });
-      if (!resp.ok) return;
-      const data = await resp.json();
+      const data = window.GoonAPI?.request
+        ? await window.GoonAPI.request("/api/config", { method: "GET" })
+        : await (await fetch("/api/config", { cache: "no-store" })).json();
       if (data && data.config) applyConfig(data.config);
     } catch (_) {
-      // Static file fallback when server.py is not running
+      // ignore
     }
   }
 
@@ -510,22 +516,119 @@
     encounter.audioLevel = 0;
     encounter.speedFactor = 0;
     encounter.escaped = false;
+    startingWatchdog = 0;
   }
 
-  function beginLevel(lvl, { resetTotalScore = false } = {}) {
+  function progressKey() {
+    const uname = currentPlayer && currentPlayer.username ? currentPlayer.username.toLowerCase() : "__guest__";
+    return `gs_progress_v1_${uname}`;
+  }
+
+  function persistProgress(snapshot, immediate = false) {
+    savedProgress = {
+      level: Math.max(1, Number(snapshot.level) || 1),
+      levelHits: Math.max(0, Number(snapshot.levelHits) || 0),
+      levelShots: Math.max(0, Number(snapshot.levelShots) || 0),
+      levelMissed: Math.max(0, Number(snapshot.levelMissed) || 0),
+      score: Math.max(0, Number(snapshot.score) || 0),
+      shotsFired: Math.max(0, Number(snapshot.shotsFired) || 0),
+      mosquitoesMissed: Math.max(0, Number(snapshot.mosquitoesMissed) || 0),
+      inProgress: Boolean(snapshot.inProgress),
+      updatedAt: Math.floor(Date.now() / 1000),
+    };
+
+    try {
+      localStorage.setItem(progressKey(), JSON.stringify(savedProgress));
+    } catch (_) {}
+
+    const now = performance.now();
+    if (!immediate && now - lastProgressSaveMs < 900) return;
+    lastProgressSaveMs = now;
+
+    if (currentPlayer && window.GoonAPI?.request) {
+      window.GoonAPI.request("/api/player/progress", {
+        method: "POST",
+        body: JSON.stringify(savedProgress),
+      }).catch(() => {});
+    }
+  }
+
+  function loadLocalProgress() {
+    try {
+      const raw = localStorage.getItem(progressKey());
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function hasResumableProgress() {
+    return Boolean(savedProgress && (savedProgress.level > 1 || savedProgress.levelHits > 0 || savedProgress.inProgress));
+  }
+
+  function renderIdleOverlayFromProgress() {
+    if (running || levelCompleted) return;
+    if (hasResumableProgress()) {
+      const pLvl = savedProgress.level || 1;
+      const pTgt = getTargetForLevel(pLvl);
+      level = pLvl;
+      levelTarget = pTgt;
+      levelHits = Math.min(savedProgress.levelHits || 0, Math.max(0, pTgt - 1));
+      levelShots = savedProgress.levelShots || 0;
+      levelMissed = savedProgress.levelMissed || 0;
+      score = savedProgress.score || 0;
+      shotsFired = savedProgress.shotsFired || 0;
+      mosquitoesMissed = savedProgress.mosquitoesMissed || 0;
+
+      if (continueBtn) {
+        continueBtn.textContent = savedProgress.inProgress && levelHits > 0
+          ? `Continue Lvl ${pLvl} (${levelHits}/${pTgt})`
+          : `Continue Level ${pLvl}`;
+        continueBtn.hidden = false;
+      }
+      overlayStartBtn.hidden = false;
+      overlayStartBtn.textContent = `Restart Lvl ${pLvl}`;
+      overlayStartBtn.dataset.mode = "replay";
+      overlayTitle.textContent = savedProgress.inProgress ? "Welcome Back!" : serverConfig.gameTitle || "Goon Shooter";
+      overlaySubtitle.textContent = savedProgress.inProgress && levelHits > 0
+        ? `Saved at Level ${pLvl} • ${levelHits}/${pTgt} hits • Score: ${score}`
+        : `Saved at Level ${pLvl} • Target: ${pTgt} hits • Score: ${score}`;
+      updateHud();
+    } else {
+      if (continueBtn) continueBtn.hidden = true;
+      overlayStartBtn.hidden = false;
+      overlayStartBtn.textContent = "Start Game";
+      overlayStartBtn.dataset.mode = "fresh";
+      overlayTitle.textContent = serverConfig.gameTitle || "Goon Shooter";
+      overlaySubtitle.textContent = `Listen for the buzz… hit ${getTargetForLevel(1)} mosquitoes to clear Level 1!`;
+    }
+  }
+
+  function beginLevel(lvl, { resetTotalScore = false, resumeState = null } = {}) {
     sound.unlock();
     level = Math.max(1, lvl);
     levelTarget = getTargetForLevel(level);
-    levelHits = 0;
-    levelShots = 0;
-    levelMissed = 0;
-    if (resetTotalScore) {
-      score = 0;
-      shotsFired = 0;
-      mosquitoesMissed = 0;
-      flyingTissues = [];
-      floorTissues = [];
+
+    if (resumeState) {
+      levelHits = Math.max(0, Math.min(levelTarget - 1, Number(resumeState.levelHits) || 0));
+      levelShots = Math.max(0, Number(resumeState.levelShots) || 0);
+      levelMissed = Math.max(0, Number(resumeState.levelMissed) || 0);
+      score = Math.max(0, Number(resumeState.score) || 0);
+      shotsFired = Math.max(0, Number(resumeState.shotsFired) || 0);
+      mosquitoesMissed = Math.max(0, Number(resumeState.mosquitoesMissed) || 0);
+    } else {
+      levelHits = 0;
+      levelShots = 0;
+      levelMissed = 0;
+      if (resetTotalScore) {
+        score = 0;
+        shotsFired = 0;
+        mosquitoesMissed = 0;
+        flyingTissues = [];
+        floorTissues = [];
+      }
     }
+
     consecutiveMisses = 0;
     nextMissTrigger = Math.random() < 0.5 ? 2 : 3;
     isFirstBuzzInRun = true; // ALWAYS play buzz1.mp3 first when starting a game or level!
@@ -534,7 +637,6 @@
     running = true;
     mosquitoes = [];
     projectiles = [];
-    // Reset celebratory splash & dynamic state
     splats = [];
     popups = [];
     particles = [];
@@ -546,28 +648,49 @@
     expressionTimer = 0;
     resetEncounter();
     spawnTimer = 0.45;
+    lastTimestamp = 0;
 
     overlay.classList.add("hidden");
     summaryStats.hidden = true;
     starRow.hidden = true;
     nextLevelBtn.hidden = true;
+    if (continueBtn) continueBtn.hidden = true;
+    overlayStartBtn.hidden = false;
+
     updateHud();
+    persistProgress({ level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress: true }, true);
     trackPlayerActivity("start", level);
   }
 
   function trackPlayerActivity(event, lvl) {
-    if (!currentPlayer) return;
-    fetch("/api/player/activity", {
+    if (!currentPlayer || !window.GoonAPI?.request) return;
+    window.GoonAPI.request("/api/player/activity", {
       method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ event, level: lvl }),
     }).catch(() => {});
   }
 
   function startGame() {
-    // If starting fresh from Start button / idle, start Level 1 (unless replaying)
-    beginLevel(1, { resetTotalScore: true });
+    if (hasResumableProgress()) {
+      continueSavedGame();
+    } else {
+      beginLevel(1, { resetTotalScore: true });
+    }
+  }
+
+  function continueSavedGame() {
+    if (!savedProgress) {
+      beginLevel(1, { resetTotalScore: true });
+      return;
+    }
+    if (savedProgress.inProgress) {
+      beginLevel(savedProgress.level, { resumeState: savedProgress });
+    } else {
+      score = Math.max(0, Number(savedProgress.score) || 0);
+      shotsFired = Math.max(0, Number(savedProgress.shotsFired) || 0);
+      mosquitoesMissed = Math.max(0, Number(savedProgress.mosquitoesMissed) || 0);
+      beginLevel(savedProgress.level, { resetTotalScore: false });
+    }
   }
 
   function startNextLevel() {
@@ -656,20 +779,53 @@
 
     nextLevelBtn.textContent = `Level ${level + 1} →`;
     nextLevelBtn.hidden = false;
+    if (continueBtn) continueBtn.hidden = true;
+    overlayStartBtn.hidden = false;
     overlayStartBtn.textContent = "Replay Level";
     overlayStartBtn.dataset.mode = "replay";
     overlay.classList.remove("hidden");
+
+    // Save progress immediately pointing at the NEXT level so leaving & returning resumes here!
+    persistProgress(
+      {
+        level: level + 1,
+        levelHits: 0,
+        levelShots: 0,
+        levelMissed: 0,
+        score,
+        shotsFired,
+        mosquitoesMissed,
+        inProgress: false,
+      },
+      true
+    );
     updateHud();
   }
 
   function stopGame() {
+    if (!running && levelCompleted) return;
     running = false;
     levelCompleted = false;
     sound.stopMosquitoTaunt();
     resetEncounter();
 
+    // Save exact mid-level progress so player can continue right where they stopped!
+    persistProgress(
+      {
+        level,
+        levelHits,
+        levelShots,
+        levelMissed,
+        score,
+        shotsFired,
+        mosquitoesMissed,
+        inProgress: true,
+      },
+      true
+    );
+
     const acc = levelShots > 0 ? Math.round((levelHits / levelShots) * 100) : 0;
-    overlayTitle.textContent = "Round Stopped!";
+    overlayTitle.textContent = "Round Paused!";
     overlaySubtitle.textContent = `Level ${level} • ${levelHits}/${levelTarget} hits • Score: ${score}`;
     starRow.hidden = true;
     nextLevelBtn.hidden = true;
@@ -679,8 +835,15 @@
     statMissed.textContent = String(levelMissed);
     statAccuracy.textContent = `${acc}%`;
     summaryStats.hidden = false;
-    overlayStartBtn.textContent = "Play Again";
-    overlayStartBtn.dataset.mode = "fresh";
+
+    if (continueBtn) {
+      continueBtn.textContent = `Continue Lvl ${level} (${levelHits}/${levelTarget})`;
+      continueBtn.hidden = false;
+    }
+    overlayStartBtn.hidden = false;
+    overlayStartBtn.textContent = `Restart Lvl ${level}`;
+    overlayStartBtn.dataset.mode = "replay";
+
     overlay.classList.remove("hidden");
 
     mosquitoes = [];
@@ -705,6 +868,7 @@
     } else {
       sound.playMissEscape();
     }
+    persistProgress({ level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress: true }, false);
   }
 
   function dopplerEase(u) {
@@ -748,29 +912,40 @@
     // Always plays buzz1.mp3 on the very first flyby of every game/level!
     const useFirstBuzz = isFirstBuzzInRun;
     isFirstBuzzInRun = false;
+    startingWatchdog = 0;
 
-    const timing = await sound.playSingleTaunt({
-      fromLeft,
-      useFirstBuzz,
-      onEnded: () => {
-        if (!running || myToken !== encounterToken) return;
-        if (mosquitoes.length > 0) {
-          mosquitoes = [];
-          recordMiss();
-        }
+    let timing;
+    try {
+      timing = await sound.playSingleTaunt({
+        fromLeft,
+        useFirstBuzz,
+        onEnded: () => {
+          if (!running || myToken !== encounterToken) return;
+          if (mosquitoes.length > 0) {
+            mosquitoes = [];
+            recordMiss();
+          }
+          encounter.phase = "idle";
+          encounter.speedFactor = 0;
+          spawnTimer = 0.9 + Math.random() * 1.4;
+        },
+      });
+    } catch (err) {
+      console.warn("Mosquito audio failed to start, retrying cleanly:", err);
+      if (running && myToken === encounterToken) {
         encounter.phase = "idle";
-        encounter.speedFactor = 0;
-        spawnTimer = 0.9 + Math.random() * 1.4;
-      },
-    });
+        spawnTimer = 0.7;
+      }
+      return;
+    }
 
     if (!running || myToken !== encounterToken) {
       sound.stopMosquitoTaunt();
       return;
     }
 
-    const duration = Math.max(0.8, timing.duration || 2.6);
-    const rawPeak = Math.max(duration * 0.25, Math.min(duration * 0.75, timing.peakTime || duration * 0.5));
+    const duration = Math.max(0.8, (timing && timing.duration) || 2.6);
+    const rawPeak = Math.max(duration * 0.25, Math.min(duration * 0.75, (timing && timing.peakTime) || duration * 0.5));
     const leadSec = FLYBY_LEAD_MS / 1000;
     const peakTime = Math.max(0.25, Math.min(duration - 0.12, rawPeak - leadSec));
     // Flyby window centered on the exact audio spike (audio plays BEFORE mosquito appears!)
@@ -891,11 +1066,9 @@
     if (score > best) {
       best = score;
       localStorage.setItem(STORAGE_KEY, String(best));
-      if (currentPlayer) {
-        fetch("/api/player/score", {
+      if (currentPlayer && window.GoonAPI?.request) {
+        window.GoonAPI.request("/api/player/score", {
           method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ score: best }),
         }).catch(() => {});
       }
@@ -992,6 +1165,7 @@
       return;
     }
 
+    persistProgress({ level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress: true }, true);
     spawnTimer = 1.1 + Math.random() * 1.25;
   }
 
@@ -1049,6 +1223,13 @@
         spawnTimer -= dt;
         if (spawnTimer <= 0) {
           startMosquitoEncounter();
+        }
+      } else if (encounter.phase === "starting") {
+        // Watchdog guarantees an audio promise can never stall the game forever
+        startingWatchdog += dt;
+        if (startingWatchdog > 2.5) {
+          resetEncounter();
+          spawnTimer = 0.6;
         }
       } else if (encounter.phase === "approach" || encounter.phase === "flyby") {
         const t = sound.getTauntTime();
@@ -1540,10 +1721,23 @@
       ctx.arc(hx, sy + 14 * m.scale, 10 * m.scale, Math.PI, 0, false);
       ctx.stroke();
       ctx.fillStyle = "rgba(40, 48, 66, 0.85)";
-      ctx.beginPath();
-      ctx.roundRect(hx - 13 * m.scale, sy + 12 * m.scale, 6 * m.scale, 12 * m.scale, 3);
-      ctx.roundRect(hx + 7 * m.scale, sy + 12 * m.scale, 6 * m.scale, 12 * m.scale, 3);
-      ctx.fill();
+      // Compatible rounded rectangle earcups (avoids ctx.roundRect crash on older mobile browsers)
+      const drawCup = (cx, cy, cw, ch, cr) => {
+        ctx.beginPath();
+        ctx.moveTo(cx + cr, cy);
+        ctx.lineTo(cx + cw - cr, cy);
+        ctx.quadraticCurveTo(cx + cw, cy, cx + cw, cy + cr);
+        ctx.lineTo(cx + cw, cy + ch - cr);
+        ctx.quadraticCurveTo(cx + cw, cy + ch, cx + cw - cr, cy + ch);
+        ctx.lineTo(cx + cr, cy + ch);
+        ctx.quadraticCurveTo(cx, cy + ch, cx, cy + ch - cr);
+        ctx.lineTo(cx, cy + cr);
+        ctx.quadraticCurveTo(cx, cy, cx + cr, cy);
+        ctx.closePath();
+        ctx.fill();
+      };
+      drawCup(hx - 13 * m.scale, sy + 12 * m.scale, 6 * m.scale, 12 * m.scale, 2.5 * m.scale);
+      drawCup(hx + 7 * m.scale, sy + 12 * m.scale, 6 * m.scale, 12 * m.scale, 2.5 * m.scale);
     }
 
     // 6. Classic Indian Wall Switchboard + Phone Charger Plugged In!
@@ -2688,13 +2882,18 @@
   }
 
   function loop(ts) {
+    // Always schedule next frame FIRST so a transient error can NEVER freeze the game permanently!
+    requestAnimationFrame(loop);
     if (!lastTimestamp) lastTimestamp = ts;
-    const dt = Math.min(0.05, (ts - lastTimestamp) / 1000);
+    const dt = Math.min(0.05, Math.max(0.001, (ts - lastTimestamp) / 1000));
     lastTimestamp = ts;
 
-    update(dt);
-    render();
-    requestAnimationFrame(loop);
+    try {
+      update(dt);
+      render();
+    } catch (err) {
+      console.error("Frame loop error recovered:", err);
+    }
   }
 
   requestAnimationFrame(loop);
@@ -2819,11 +3018,19 @@
   // ---------------------------------------------------------
   startBtn.addEventListener("click", startGame);
   nextLevelBtn.addEventListener("click", startNextLevel);
+  if (continueBtn) continueBtn.addEventListener("click", continueSavedGame);
   overlayStartBtn.addEventListener("click", () => {
     if (overlayStartBtn.dataset.mode === "replay") replayCurrentLevel();
     else startGame();
   });
   stopBtn.addEventListener("click", stopGame);
+
+  // Auto-save mid-level progress when player leaves/hides tab
+  window.addEventListener("pagehide", () => {
+    if (running) {
+      persistProgress({ level, levelHits, levelShots, levelMissed, score, shotsFired, mosquitoesMissed, inProgress: true }, true);
+    }
+  });
 
   muteBtn.addEventListener("click", () => {
     const muted = sound.toggleMute();
@@ -2887,9 +3094,21 @@
         best = currentPlayer.bestScore;
         localStorage.setItem(STORAGE_KEY, String(best));
       }
+
+      // Restore newest saved progress between server profile and localStorage mirror
+      const srvProg = currentPlayer.progress || null;
+      const locProg = loadLocalProgress();
+      if (srvProg && locProg) {
+        savedProgress = (srvProg.updatedAt || 0) >= (locProg.updatedAt || 0) ? srvProg : locProg;
+      } else {
+        savedProgress = srvProg || locProg || null;
+      }
+
       if (playerLoginModal) playerLoginModal.hidden = true;
+      renderIdleOverlayFromProgress();
       updateHud();
     } else {
+      savedProgress = null;
       if (playerChip) playerChip.hidden = true;
       if (playerLoginModal) {
         playerLoginModal.hidden = false;
@@ -2901,12 +3120,12 @@
 
   async function checkPlayerSession() {
     try {
-      const resp = await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" });
-      if (!resp.ok) return;
-      const data = await resp.json();
+      const data = window.GoonAPI?.request
+        ? await window.GoonAPI.request("/api/auth/me", { method: "GET" })
+        : await (await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" })).json();
       setCurrentUser(data.user || null);
     } catch (_) {
-      // Static file fallback if backend isn't running
+      setCurrentUser(null);
     }
   }
 
@@ -2924,17 +3143,22 @@
       }
 
       try {
-        const resp = await fetch("/api/auth/login", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ username, password }),
-        });
-        const data = await resp.json();
-        if (!resp.ok) {
-          playerLoginError.textContent = data.error || "Could not sign in.";
-          return;
-        }
+        const data = window.GoonAPI?.request
+          ? await window.GoonAPI.request("/api/auth/login", {
+              method: "POST",
+              body: JSON.stringify({ username, password }),
+            })
+          : await (async () => {
+              const resp = await fetch("/api/auth/login", {
+                method: "POST",
+                credentials: "same-origin",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ username, password }),
+              });
+              const d = await resp.json();
+              if (!resp.ok) throw new Error(d.error || "Could not sign in.");
+              return d;
+            })();
         playerPasswordInput.value = "";
         setCurrentUser(data.user);
 
@@ -2948,7 +3172,7 @@
           showPlayerNotice(`Welcome back, ${data.user.username}!`, 3500);
         }
       } catch (err) {
-        playerLoginError.textContent = "Server error — make sure server.py is running.";
+        playerLoginError.textContent = (err && err.message) || "Could not sign in.";
       }
     });
   }
@@ -2958,6 +3182,11 @@
     if (profileNameVal) profileNameVal.textContent = currentPlayer.username;
     if (profileRoleVal) profileRoleVal.textContent = currentPlayer.role === "admin" ? "Admin Account" : "Player Account";
     if (profileBestVal) profileBestVal.textContent = String(best);
+    if (profileProgressVal) {
+      profileProgressVal.textContent = savedProgress
+        ? `Saved Progress: Level ${savedProgress.level}${savedProgress.inProgress && savedProgress.levelHits > 0 ? ` (${savedProgress.levelHits}/${getTargetForLevel(savedProgress.level)})` : ""}`
+        : "Saved Progress: Level 1";
+    }
     playerProfileModal.hidden = false;
   }
 
@@ -2981,7 +3210,8 @@
       closeProfileModal();
       if (running) stopGame();
       try {
-        await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+        if (window.GoonAPI?.request) await window.GoonAPI.request("/api/auth/logout", { method: "POST" });
+        else await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
       } catch (_) {}
       setCurrentUser(null);
     });

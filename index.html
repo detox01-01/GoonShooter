@@ -15,7 +15,33 @@
     <header class="hud" aria-label="Goon Shooter controls and score">
       <div class="hud-brand">
         <span class="brand-dot" aria-hidden="true"></span>
-        <span id="brandTitle" class="brand-title">Goon Shooter</span>
+        <div class="brand-stack">
+          <span id="brandTitle" class="brand-title">Goon Shooter</span>
+          <a
+            id="brandIgLink"
+            class="brand-watermark"
+            href="https://www.instagram.com/akshai.y_/"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Connect on Instagram @akshai.y_"
+            aria-label="Connect on Instagram @akshai.y_"
+          >
+            <span>connect on</span>
+            <svg class="ig-logo" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <defs>
+                <linearGradient id="gsIgGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+                  <stop offset="0%" stop-color="#feda75" />
+                  <stop offset="35%" stop-color="#fa7e1e" />
+                  <stop offset="65%" stop-color="#d62976" />
+                  <stop offset="100%" stop-color="#4f5bd5" />
+                </linearGradient>
+              </defs>
+              <rect x="2" y="2" width="20" height="20" rx="5.5" fill="none" stroke="url(#gsIgGrad)" stroke-width="2.4" />
+              <circle cx="12" cy="12" r="4.6" fill="none" stroke="url(#gsIgGrad)" stroke-width="2.2" />
+              <circle cx="17.5" cy="6.6" r="1.4" fill="url(#gsIgGrad)" />
+            </svg>
+          </a>
+        </div>
       </div>
 
       <div class="hud-right">
@@ -199,6 +225,7 @@
             <button id="continueBtn" type="button" class="ink-btn primary big" hidden>Continue</button>
             <button id="overlayStartBtn" type="button" class="ink-btn primary big">Start Game</button>
             <button id="overlayLbBtn" type="button" class="ink-btn">🏆 Leaderboard</button>
+            <button id="overlayFeedbackBtn" type="button" class="ink-btn">💬 Feedback</button>
           </div>
           <p id="audioStatusMsg" class="audio-status" aria-live="polite"></p>
         </div>
@@ -209,10 +236,57 @@
         <div class="admin-panel notif-panel">
           <div class="admin-header">
             <h2 id="notifModalTitle" class="admin-title">🔔 Notifications</h2>
-            <button id="notifCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close notifications">×</button>
+            <div class="audio-item-actions">
+              <button id="notifClearBtn" type="button" class="ink-btn mini-btn notif-clear-btn" title="Clear notifications">Clear</button>
+              <button id="notifCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close notifications">×</button>
+            </div>
           </div>
-          <p class="admin-desc small">Top-3 overtake alerts and rank announcements for all players.</p>
+          <p class="admin-desc small">Latest 7 top-3 overtake alerts for all players. Oldest clears automatically.</p>
           <div id="notifList" class="notif-list"></div>
+        </div>
+      </div>
+
+      <!-- Player Feedback / Bug Report Modal -->
+      <div id="feedbackModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="feedbackModalTitle">
+        <div class="admin-panel feedback-panel">
+          <div class="admin-header">
+            <h2 id="feedbackModalTitle" class="admin-title">💬 Send Feedback</h2>
+            <button id="feedbackCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close feedback">×</button>
+          </div>
+
+          <form id="feedbackForm" class="feedback-form" novalidate>
+            <p class="admin-desc small">Found a bug, got a cool idea, or just want to say something? Send it straight to the admin!</p>
+            <div class="fb-cat-row" role="radiogroup" aria-label="Feedback type">
+              <button type="button" class="cat-btn fb-cat-btn active" data-cat="bug">🐞 Bug</button>
+              <button type="button" class="cat-btn fb-cat-btn" data-cat="idea">💡 Idea</button>
+              <button type="button" class="cat-btn fb-cat-btn" data-cat="message">💬 Message</button>
+            </div>
+            <label class="field">
+              <span>Your Message</span>
+              <textarea
+                id="feedbackMessageInput"
+                class="fb-textarea"
+                rows="4"
+                maxlength="1000"
+                placeholder="Write what happened, your idea, or anything you want to tell me..."
+                required
+              ></textarea>
+              <small id="feedbackCharCount" class="fb-char-count">0 / 1000</small>
+            </label>
+            <p id="feedbackError" class="form-error" aria-live="polite"></p>
+            <button id="feedbackSendBtn" type="submit" class="ink-btn primary big full-w">Send Feedback</button>
+          </form>
+
+          <div id="feedbackSentView" class="feedback-sent-view" hidden>
+            <div class="fb-sent-icon" aria-hidden="true">✅</div>
+            <h3 class="fb-sent-title">Feedback Sent!</h3>
+            <p class="admin-desc small">Thanks for reaching out — the admin can read your message in the admin panel.</p>
+            <div id="feedbackSentPreview" class="fb-sent-preview"></div>
+            <div class="inline-row full-w">
+              <button id="feedbackAgainBtn" type="button" class="ink-btn flex-1">Send Another</button>
+              <button id="feedbackDoneBtn" type="button" class="ink-btn primary flex-1">Done</button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -370,6 +444,10 @@
               <button type="button" class="tab-btn" data-tab="audio" role="tab">Audio</button>
               <button type="button" class="tab-btn" data-tab="face" role="tab">Face Sticker</button>
               <button type="button" class="tab-btn" data-tab="users" role="tab">Users</button>
+              <button type="button" class="tab-btn" data-tab="feedback" role="tab">
+                Feedback <span id="adminFbCountBadge" class="tab-count-badge" hidden>0</span>
+              </button>
+              <button type="button" class="tab-btn" data-tab="notify" role="tab">Notify</button>
               <button type="button" class="tab-btn" data-tab="cheats" role="tab">Cheats</button>
               <button type="button" class="tab-btn" data-tab="account" role="tab">Account</button>
             </nav>
@@ -477,6 +555,45 @@
                 <button id="usersRefreshBtn" type="button" class="ink-btn">↻ Refresh</button>
               </div>
               <div id="usersList" class="users-list"></div>
+            </section>
+
+            <!-- Tab: Player Feedback & Bug Reports -->
+            <section id="tabFeedback" class="tab-pane" hidden>
+              <div class="inline-row">
+                <p class="admin-desc small flex-1" style="margin:0;">
+                  Messages &amp; bug reports sent by players (<strong id="adminFbTotalVal">0</strong>).
+                </p>
+                <button id="adminFbRefreshBtn" type="button" class="ink-btn">↻ Refresh</button>
+              </div>
+              <div id="adminFbList" class="users-list"></div>
+            </section>
+
+            <!-- Tab: Admin-Only Custom Notifications / Announcements -->
+            <section id="tabNotify" class="tab-pane" hidden>
+              <p class="admin-desc small">
+                Send a custom announcement to <strong>all players' notifications</strong> (live toast + Alerts list). Keeps the latest 7 notifications automatically.
+              </p>
+              <form id="adminNotifyForm" class="feedback-form" novalidate>
+                <label class="field">
+                  <span>Announcement Message</span>
+                  <textarea
+                    id="adminNotifyInput"
+                    class="fb-textarea"
+                    rows="3"
+                    maxlength="280"
+                    placeholder="e.g. Tournament tonight at 9 PM! Beat the Top 3 for glory..."
+                    required
+                  ></textarea>
+                  <small id="adminNotifyCount" class="fb-char-count">0 / 280</small>
+                </label>
+                <button id="adminNotifySendBtn" type="submit" class="ink-btn primary full-w">📢 Send Notification to All Players</button>
+              </form>
+              <hr class="soft-hr" />
+              <div class="inline-row">
+                <p class="admin-desc small flex-1" style="margin:0;">Active notifications (max 7):</p>
+                <button id="adminNotifyRefreshBtn" type="button" class="ink-btn">↻ Refresh</button>
+              </div>
+              <div id="adminNotifyList" class="users-list"></div>
             </section>
 
             <!-- Tab: Admin-Only Cheat Codes (admin is hidden from leaderboard) -->

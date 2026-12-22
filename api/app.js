@@ -24,7 +24,11 @@ const KEY_CONFIG = "gs:config"; // String: JSON game config (levels, face sticke
 const KEY_AUDIO_CUSTOM = "gs:audio_custom"; // Hash: "cat/filename" -> JSON { category, name, dataUrl, addedAt }
 const PREFIX_SESSION = "gs:session:"; // String: JSON { username, role, expiresAt } with EX TTL
 const KEY_LB_TOP3_SNAP = "gs:lb_top3_snap"; // String: JSON array of previous top-3 players (for overtake alerts)
-const KEY_LB_ANNOUNCEMENTS = "gs:lb_announcements"; // String: JSON array of last 25 global overtake announcements
+const KEY_LB_ANNOUNCEMENTS = "gs:lb_announcements"; // String: JSON array of latest 7 global overtake announcements
+const KEY_FEEDBACKS = "gs:feedbacks"; // String: JSON array of player bug reports & feedback (max 200)
+const MAX_ANNOUNCEMENTS = 7;
+const MAX_FEEDBACKS = 200;
+const ALLOWED_FEEDBACK_CATEGORIES = new Set(["bug", "idea", "message"]);
 
 // Salted PBKDF2-SHA256 hash of default admin credentials (no plaintext password stored)
 const DEFAULT_ADMIN_SALT = "95702233e2c063d9cca4fea07c794076";
@@ -501,6 +505,11 @@ async function getLeaderboardAndAnnouncements(meLower = "", recordOvertakes = tr
 
   let announcements = safeJsonParse(await redisCmd("GET", KEY_LB_ANNOUNCEMENTS), []);
   if (!Array.isArray(announcements)) announcements = [];
+  let annsTrimmed = false;
+  if (announcements.length > MAX_ANNOUNCEMENTS) {
+    announcements = announcements.slice(-MAX_ANNOUNCEMENTS);
+    annsTrimmed = true;
+  }
 
   if (recordOvertakes) {
     const prevTop3Raw = safeJsonParse(await redisCmd("GET", KEY_LB_TOP3_SNAP), null);
@@ -557,7 +566,9 @@ async function getLeaderboardAndAnnouncements(meLower = "", recordOvertakes = tr
       JSON.stringify(curTop3.map((x) => [x.username, x.rank]));
 
     if (newAnns.length > 0) {
-      announcements = announcements.concat(newAnns).slice(-25);
+      announcements = announcements.concat(newAnns).slice(-MAX_ANNOUNCEMENTS);
+      await redisCmd("SET", KEY_LB_ANNOUNCEMENTS, JSON.stringify(announcements));
+    } else if (annsTrimmed) {
       await redisCmd("SET", KEY_LB_ANNOUNCEMENTS, JSON.stringify(announcements));
     }
     if (prevTop3Raw === null || snapChanged) {
@@ -1081,6 +1092,108 @@ module.exports = async function handler(req, res) {
         attempts,
         playsByDay: target.playsByDay && typeof target.playsByDay === "object" ? target.playsByDay : {},
       });
+    }
+
+    // Player feedback & bug reports (stored separately in gs:feedbacks — never touches gs:users!)
+    if (route === "/api/feedback" && method === "POST") {
+      const me = await getCurrentUser(req);
+      if (!me) return sendJson(res, 401, { error: "Please log in first to send feedback." });
+      const body = await readBody(req);
+      const message = String(body.message || "").trim();
+      if (!message) return sendJson(res, 400, { error: "Please type your feedback message." });
+      if (message.length > 1000) return sendJson(res, 400, { error: "Feedback must be 1000 characters or less." });
+      const rawCat = String(body.category || "message").trim().toLowerCase();
+      const category = ALLOWED_FEEDBACK_CATEGORIES.has(rawCat) ? rawCat : "message";
+      const lvl = Math.max(1, Math.min(999, Number(body.level) || 1));
+      const nowSec = Math.floor(Date.now() / 1000);
+      const entry = {
+        id: `fb-${nowSec}-${crypto.randomBytes(4).toString("hex")}`,
+        username: me.username,
+        category,
+        message,
+        level: lvl,
+        at: nowSec,
+      };
+      let list = safeJsonParse(await redisCmd("GET", KEY_FEEDBACKS), []);
+      if (!Array.isArray(list)) list = [];
+      list.push(entry);
+      if (list.length > MAX_FEEDBACKS) list = list.slice(-MAX_FEEDBACKS);
+      await redisCmd("SET", KEY_FEEDBACKS, JSON.stringify(list));
+      return sendJson(res, 200, { ok: true, feedback: entry });
+    }
+
+    if (route === "/api/admin/feedbacks" && method === "GET") {
+      const me = await getCurrentUser(req);
+      if (!me || me.role !== "admin") return sendJson(res, 403, { error: "Admin access required" });
+      let list = safeJsonParse(await redisCmd("GET", KEY_FEEDBACKS), []);
+      if (!Array.isArray(list)) list = [];
+      const sorted = list.slice().reverse();
+      return sendJson(res, 200, { feedbacks: sorted, count: sorted.length });
+    }
+
+    if (route.startsWith("/api/admin/feedbacks/") && method === "DELETE") {
+      const me = await getCurrentUser(req);
+      if (!me || me.role !== "admin") return sendJson(res, 403, { error: "Admin access required" });
+      const fid = decodeURIComponent(route.slice("/api/admin/feedbacks/".length)).trim();
+      if (!fid) return sendJson(res, 400, { error: "Feedback id required" });
+      let list = safeJsonParse(await redisCmd("GET", KEY_FEEDBACKS), []);
+      if (!Array.isArray(list)) list = [];
+      const next = list.filter((item) => item && String(item.id) !== fid);
+      if (next.length === list.length) return sendJson(res, 404, { error: "Feedback not found" });
+      await redisCmd("SET", KEY_FEEDBACKS, JSON.stringify(next));
+      return sendJson(res, 200, { ok: true, removed: fid, count: next.length });
+    }
+
+    // Admin custom announcement notifications (stored in gs:lb_announcements, capped at 7 FIFO — never touches gs:users!)
+    if (route === "/api/admin/notifications" && method === "GET") {
+      const me = await getCurrentUser(req);
+      if (!me || me.role !== "admin") return sendJson(res, 403, { error: "Admin access required" });
+      let list = safeJsonParse(await redisCmd("GET", KEY_LB_ANNOUNCEMENTS), []);
+      if (!Array.isArray(list)) list = [];
+      const capped = list.slice(-MAX_ANNOUNCEMENTS);
+      return sendJson(res, 200, { notifications: capped.slice().reverse(), max: MAX_ANNOUNCEMENTS });
+    }
+
+    if (route === "/api/admin/notifications" && method === "POST") {
+      const me = await getCurrentUser(req);
+      if (!me || me.role !== "admin") return sendJson(res, 403, { error: "Admin access required" });
+      const body = await readBody(req);
+      const message = String(body.message || "").trim();
+      if (!message) return sendJson(res, 400, { error: "Please write an announcement message." });
+      if (message.length > 280) return sendJson(res, 400, { error: "Announcement must be 280 characters or less." });
+      const nowSec = Math.floor(Date.now() / 1000);
+      const entry = {
+        id: `ann-admin-${nowSec}-${crypto.randomBytes(3).toString("hex")}`,
+        at: nowSec,
+        type: "admin",
+        rank: 0,
+        winner: me.username,
+        winnerScore: 0,
+        overtaken: null,
+        message,
+      };
+      let list = safeJsonParse(await redisCmd("GET", KEY_LB_ANNOUNCEMENTS), []);
+      if (!Array.isArray(list)) list = [];
+      list = list.concat([entry]).slice(-MAX_ANNOUNCEMENTS);
+      await redisCmd("SET", KEY_LB_ANNOUNCEMENTS, JSON.stringify(list));
+      return sendJson(res, 200, {
+        ok: true,
+        notification: entry,
+        notifications: list.slice().reverse(),
+      });
+    }
+
+    if (route.startsWith("/api/admin/notifications/") && method === "DELETE") {
+      const me = await getCurrentUser(req);
+      if (!me || me.role !== "admin") return sendJson(res, 403, { error: "Admin access required" });
+      const nid = decodeURIComponent(route.slice("/api/admin/notifications/".length)).trim();
+      if (!nid) return sendJson(res, 400, { error: "Notification id required" });
+      let list = safeJsonParse(await redisCmd("GET", KEY_LB_ANNOUNCEMENTS), []);
+      if (!Array.isArray(list)) list = [];
+      const next = list.filter((it) => it && String(it.id) !== nid);
+      if (next.length === list.length) return sendJson(res, 404, { error: "Notification not found" });
+      await redisCmd("SET", KEY_LB_ANNOUNCEMENTS, JSON.stringify(next));
+      return sendJson(res, 200, { ok: true, removed: nid, notifications: next.slice().reverse() });
     }
 
     // Admin endpoints

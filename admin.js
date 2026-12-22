@@ -29,9 +29,27 @@
     audio: document.getElementById("tabAudio"),
     face: document.getElementById("tabFace"),
     users: document.getElementById("tabUsers"),
+    feedback: document.getElementById("tabFeedback"),
+    notify: document.getElementById("tabNotify"),
     cheats: document.getElementById("tabCheats"),
     account: document.getElementById("tabAccount"),
   };
+
+  // Admin Custom Notifications Tab DOM
+  const adminNotifyForm = document.getElementById("adminNotifyForm");
+  const adminNotifyInput = document.getElementById("adminNotifyInput");
+  const adminNotifyCount = document.getElementById("adminNotifyCount");
+  const adminNotifySendBtn = document.getElementById("adminNotifySendBtn");
+  const adminNotifyRefreshBtn = document.getElementById("adminNotifyRefreshBtn");
+  const adminNotifyList = document.getElementById("adminNotifyList");
+  let cachedAdminNotifs = [];
+
+  // Player Feedback Tab DOM
+  const adminFbCountBadge = document.getElementById("adminFbCountBadge");
+  const adminFbTotalVal = document.getElementById("adminFbTotalVal");
+  const adminFbRefreshBtn = document.getElementById("adminFbRefreshBtn");
+  const adminFbList = document.getElementById("adminFbList");
+  let cachedFeedbacks = [];
 
   // Admin Cheats Tab DOM
   const cheatCodeInput = document.getElementById("cheatCodeInput");
@@ -205,6 +223,7 @@
 
       renderLevels();
       renderAudioList();
+      loadFeedbacks(true);
 
       // Load existing sticker into preview if no new photo picked yet
       if (!sourceImg && currentConfig.faceSticker) {
@@ -355,6 +374,8 @@
       setFeedback("");
       if (key === "face" && sourceImg) renderStickerEditor();
       if (key === "users") loadUsersActivity();
+      if (key === "feedback") loadFeedbacks(false);
+      if (key === "notify") loadAdminNotifications(false);
       if (key === "cheats") syncCheatButtons();
     });
   });
@@ -571,6 +592,216 @@
 
   usersSearchInput?.addEventListener("input", renderUsers);
   usersRefreshBtn?.addEventListener("click", loadUsersActivity);
+
+  // ---------------------------------------------------------
+  // Player Feedback & Bug Reports Tab
+  // ---------------------------------------------------------
+  function updateFeedbackBadge(count) {
+    const n = Math.max(0, Number(count) || 0);
+    if (adminFbTotalVal) adminFbTotalVal.textContent = String(n);
+    if (adminFbCountBadge) {
+      adminFbCountBadge.textContent = String(n > 99 ? "99+" : n);
+      adminFbCountBadge.hidden = n <= 0;
+    }
+  }
+
+  function renderFeedbacks() {
+    if (!adminFbList) return;
+    adminFbList.innerHTML = "";
+    updateFeedbackBadge(cachedFeedbacks.length);
+
+    if (!cachedFeedbacks.length) {
+      const empty = document.createElement("p");
+      empty.className = "admin-desc small";
+      empty.textContent = "No player feedback yet.";
+      adminFbList.appendChild(empty);
+      return;
+    }
+
+    const catLabels = { bug: "🐞 Bug", idea: "💡 Idea", message: "💬 Msg" };
+    for (const fb of cachedFeedbacks) {
+      const card = document.createElement("div");
+      card.className = "fb-admin-card";
+
+      const head = document.createElement("div");
+      head.className = "fb-admin-head";
+
+      const who = document.createElement("div");
+      who.className = "fb-admin-who";
+
+      const cat = document.createElement("span");
+      const safeCat = ["bug", "idea", "message"].includes(fb.category) ? fb.category : "message";
+      cat.className = `fb-type-pill ${safeCat}`;
+      cat.textContent = catLabels[safeCat];
+
+      const nick = document.createElement("span");
+      nick.className = "user-nick";
+      nick.textContent = fb.username || "Player";
+
+      who.appendChild(cat);
+      who.appendChild(nick);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "ink-btn mini-btn";
+      delBtn.textContent = "Delete";
+      delBtn.title = "Delete this feedback";
+      delBtn.addEventListener("click", async () => {
+        if (!window.confirm(`Delete feedback from "${fb.username || "Player"}"?`)) return;
+        try {
+          await api(`/api/admin/feedbacks/${encodeURIComponent(fb.id)}`, { method: "DELETE" });
+          cachedFeedbacks = cachedFeedbacks.filter((item) => item && item.id !== fb.id);
+          renderFeedbacks();
+          setFeedback("Feedback deleted.");
+        } catch (err) {
+          setFeedback(err.message, true);
+        }
+      });
+
+      head.appendChild(who);
+      head.appendChild(delBtn);
+
+      const msg = document.createElement("p");
+      msg.className = "fb-admin-msg";
+      msg.textContent = fb.message || "";
+
+      const meta = document.createElement("span");
+      meta.className = "fb-admin-meta";
+      meta.textContent = `${formatTime(fb.at)} • Level ${Number(fb.level) || 1}`;
+
+      card.appendChild(head);
+      card.appendChild(msg);
+      card.appendChild(meta);
+      adminFbList.appendChild(card);
+    }
+  }
+
+  async function loadFeedbacks(silent = false) {
+    try {
+      const data = await api("/api/admin/feedbacks", { method: "GET" });
+      cachedFeedbacks = Array.isArray(data.feedbacks) ? data.feedbacks : [];
+      renderFeedbacks();
+    } catch (err) {
+      if (!silent) setFeedback(`Could not load feedback: ${err.message}`, true);
+    }
+  }
+
+  adminFbRefreshBtn?.addEventListener("click", () => loadFeedbacks(false));
+
+  // ---------------------------------------------------------
+  // Admin Custom Notifications / Announcements Tab
+  // ---------------------------------------------------------
+  function renderAdminNotifications() {
+    if (!adminNotifyList) return;
+    adminNotifyList.innerHTML = "";
+    if (!cachedAdminNotifs.length) {
+      const empty = document.createElement("p");
+      empty.className = "admin-desc small";
+      empty.textContent = "No active notifications right now.";
+      adminNotifyList.appendChild(empty);
+      return;
+    }
+    for (const n of cachedAdminNotifs) {
+      const card = document.createElement("div");
+      card.className = `fb-admin-card${n.type === "admin" ? " is-admin-ann" : ""}`;
+
+      const head = document.createElement("div");
+      head.className = "fb-admin-head";
+
+      const who = document.createElement("div");
+      who.className = "fb-admin-who";
+
+      const tag = document.createElement("span");
+      tag.className = `fb-type-pill ${n.type === "admin" ? "admin-ann" : "idea"}`;
+      tag.textContent = n.type === "admin" ? "📢 Admin" : `🏆 #${n.rank || 1}`;
+      who.appendChild(tag);
+
+      const tm = document.createElement("span");
+      tm.className = "fb-admin-meta";
+      tm.textContent = formatTime(n.at);
+      who.appendChild(tm);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "ink-btn mini-btn";
+      delBtn.textContent = "Delete";
+      delBtn.title = "Remove this notification for everyone";
+      delBtn.addEventListener("click", async () => {
+        if (!window.confirm("Delete this notification for all players?")) return;
+        try {
+          const res = await api(`/api/admin/notifications/${encodeURIComponent(n.id)}`, { method: "DELETE" });
+          cachedAdminNotifs = Array.isArray(res.notifications)
+            ? res.notifications
+            : cachedAdminNotifs.filter((x) => x && x.id !== n.id);
+          renderAdminNotifications();
+          window.GoonGame?.refreshAnnouncements?.();
+          setFeedback("Notification deleted.");
+        } catch (err) {
+          setFeedback(err.message, true);
+        }
+      });
+
+      head.appendChild(who);
+      head.appendChild(delBtn);
+
+      const msg = document.createElement("p");
+      msg.className = "fb-admin-msg";
+      msg.textContent = n.message || "";
+
+      card.appendChild(head);
+      card.appendChild(msg);
+      adminNotifyList.appendChild(card);
+    }
+  }
+
+  async function loadAdminNotifications(silent = false) {
+    try {
+      const data = await api("/api/admin/notifications", { method: "GET" });
+      cachedAdminNotifs = Array.isArray(data.notifications) ? data.notifications : [];
+      renderAdminNotifications();
+    } catch (err) {
+      if (!silent) setFeedback(`Could not load notifications: ${err.message}`, true);
+    }
+  }
+
+  adminNotifyInput?.addEventListener("input", () => {
+    const len = (adminNotifyInput.value || "").length;
+    if (adminNotifyCount) adminNotifyCount.textContent = `${len} / 280`;
+  });
+  adminNotifyRefreshBtn?.addEventListener("click", () => loadAdminNotifications(false));
+  adminNotifyForm?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!adminNotifyInput) return;
+    const message = adminNotifyInput.value.trim();
+    if (!message) {
+      setFeedback("Please write an announcement message first.", true);
+      adminNotifyInput.focus();
+      return;
+    }
+    if (adminNotifySendBtn) {
+      adminNotifySendBtn.disabled = true;
+      adminNotifySendBtn.textContent = "Sending...";
+    }
+    try {
+      const res = await api("/api/admin/notifications", {
+        method: "POST",
+        body: JSON.stringify({ message }),
+      });
+      adminNotifyInput.value = "";
+      if (adminNotifyCount) adminNotifyCount.textContent = "0 / 280";
+      cachedAdminNotifs = Array.isArray(res.notifications) ? res.notifications : cachedAdminNotifs;
+      renderAdminNotifications();
+      window.GoonGame?.refreshAnnouncements?.();
+      setFeedback("📢 Announcement sent to all players!");
+    } catch (err) {
+      setFeedback(err.message, true);
+    } finally {
+      if (adminNotifySendBtn) {
+        adminNotifySendBtn.disabled = false;
+        adminNotifySendBtn.textContent = "📢 Send Notification to All Players";
+      }
+    }
+  });
 
   // ---------------------------------------------------------
   // Levels Target Tuner (30 Built-In Levels — no add/remove clutter)

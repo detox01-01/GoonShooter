@@ -49,6 +49,20 @@
   const nextLevelBtn = document.getElementById("nextLevelBtn");
   const continueBtn = document.getElementById("continueBtn");
   const overlayLbBtn = document.getElementById("overlayLbBtn");
+  const overlayFeedbackBtn = document.getElementById("overlayFeedbackBtn");
+  const feedbackModal = document.getElementById("feedbackModal");
+  const feedbackCloseBtn = document.getElementById("feedbackCloseBtn");
+  const feedbackForm = document.getElementById("feedbackForm");
+  const feedbackMessageInput = document.getElementById("feedbackMessageInput");
+  const feedbackCharCount = document.getElementById("feedbackCharCount");
+  const feedbackError = document.getElementById("feedbackError");
+  const feedbackSendBtn = document.getElementById("feedbackSendBtn");
+  const feedbackSentView = document.getElementById("feedbackSentView");
+  const feedbackSentPreview = document.getElementById("feedbackSentPreview");
+  const feedbackAgainBtn = document.getElementById("feedbackAgainBtn");
+  const feedbackDoneBtn = document.getElementById("feedbackDoneBtn");
+  const feedbackCatBtns = Array.from(document.querySelectorAll(".fb-cat-btn"));
+  let selectedFeedbackCat = "bug";
   const leaderboardBtn = document.getElementById("leaderboardBtn");
   const leaderboardModal = document.getElementById("leaderboardModal");
   const lbRefreshBtn = document.getElementById("lbRefreshBtn");
@@ -80,6 +94,7 @@
   const notifBtn = document.getElementById("notifBtn");
   const notifBadge = document.getElementById("notifBadge");
   const notifModal = document.getElementById("notifModal");
+  const notifClearBtn = document.getElementById("notifClearBtn");
   const notifCloseBtn = document.getElementById("notifCloseBtn");
   const notifList = document.getElementById("notifList");
   const adminQuickBtn = document.getElementById("adminQuickBtn");
@@ -204,6 +219,8 @@
   let rankSyncTimer = null;
   let overtakeToastTimer = null;
   const SEEN_ANN_KEY = "gs_seen_anns_v1";
+  const CLEARED_ANN_KEY_PREFIX = "gs_cleared_anns_v1_";
+  const MAX_NOTIFS = 7;
 
   // 30-level mechanics state: combo streak, strikes, boss, superpowers, decoy, storm
   let hitStreak = 0;
@@ -5094,6 +5111,11 @@
     const lbOpen = leaderboardModal && !leaderboardModal.hidden;
     const pdOpen = playerDetailModal && !playerDetailModal.hidden;
     const ntOpen = notifModal && !notifModal.hidden;
+    const fbOpen = feedbackModal && !feedbackModal.hidden;
+    if (ev.code === "Escape" && fbOpen) {
+      closeFeedbackModal();
+      return;
+    }
     if (ev.code === "Escape" && ntOpen) {
       notifModal.hidden = true;
       return;
@@ -5106,7 +5128,7 @@
       closeLeaderboard();
       return;
     }
-    if (adminOpen || loginOpen || lbOpen || pdOpen || ntOpen || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (adminOpen || loginOpen || lbOpen || pdOpen || ntOpen || fbOpen || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (ev.code === "Space" && running) {
       ev.preventDefault();
       if (ev.repeat) return;
@@ -5832,14 +5854,15 @@
     if (ev.target === playerDetailModal) closePlayerDetail();
   });
 
-  function showOvertakeToast(message) {
+  function showOvertakeToast(message, isAdminAnn = false) {
     if (!overtakeToast || !overtakeToastText || !message) return;
-    overtakeToastText.textContent = message; // safe textContent for arbitrary nicknames!
+    overtakeToastText.textContent = isAdminAnn && !message.startsWith("📢") ? `📢 ${message}` : message; // safe textContent!
+    overtakeToast.classList.toggle("admin-ann", Boolean(isAdminAnn));
     overtakeToast.hidden = false;
     clearTimeout(overtakeToastTimer);
     overtakeToastTimer = setTimeout(() => {
       if (overtakeToast) overtakeToast.hidden = true;
-    }, 7500);
+    }, isAdminAnn ? 9000 : 7500);
   }
 
   overtakeToastClose?.addEventListener("click", () => {
@@ -5861,6 +5884,32 @@
     } catch (_) {}
   }
 
+  function getClearedAnnKey() {
+    const uname = currentPlayer && currentPlayer.username ? String(currentPlayer.username).trim().toLowerCase() : "guest";
+    return `${CLEARED_ANN_KEY_PREFIX}${uname}`;
+  }
+
+  function loadClearedAnnIds() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(getClearedAnnKey()) || "[]");
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch (_) {
+      return new Set();
+    }
+  }
+
+  function saveClearedAnnIds(setObj) {
+    try {
+      localStorage.setItem(getClearedAnnKey(), JSON.stringify(Array.from(setObj).slice(-60)));
+    } catch (_) {}
+  }
+
+  function getVisibleAnnouncements(rawAnns) {
+    const cleared = loadClearedAnnIds();
+    const list = Array.isArray(rawAnns) ? rawAnns : [];
+    return list.filter((a) => a && (!a.id || !cleared.has(a.id))).slice(0, MAX_NOTIFS);
+  }
+
   async function syncRankAndAnnouncements() {
     try {
       const data = window.GoonAPI?.request
@@ -5877,8 +5926,8 @@
         updateStageMetaHud();
       }
 
-      // Broadcast any new global overtake announcements ONCE live + store all for Notifications bell!
-      const anns = Array.isArray(data && data.announcements) ? data.announcements : [];
+      // Broadcast any new global overtake announcements ONCE live + keep latest 7 (minus user-cleared ones)
+      const anns = getVisibleAnnouncements(data && data.announcements);
       cachedAnnouncements = anns;
       const seen = loadSeenAnnIds();
       const unreadCount = anns.filter((a) => a && a.id && !seen.has(a.id)).length;
@@ -5892,7 +5941,7 @@
         const fresh = anns.filter((a) => a && a.id && !seen.has(a.id));
         if (fresh.length > 0 && (!isFirstLoad || (Math.floor(Date.now() / 1000) - (fresh[0].at || 0) < 300))) {
           // Only show live toast immediately to players currently online/visible; keep unread in Notifications!
-          showOvertakeToast(fresh[0].message);
+          showOvertakeToast(fresh[0].message, fresh[0].type === "admin");
           seen.add(fresh[0].id);
           saveSeenAnnIds(seen);
           const rem = anns.filter((a) => a && a.id && !seen.has(a.id)).length;
@@ -5906,20 +5955,29 @@
     } catch (_) {}
   }
 
-  function openNotificationsModal() {
-    if (!notifModal || !notifList) return;
+  function renderNotificationsList() {
+    if (!notifList) return;
     notifList.innerHTML = "";
+    const visible = cachedAnnouncements.slice(0, MAX_NOTIFS);
+    if (notifClearBtn) notifClearBtn.disabled = visible.length === 0;
     const seen = loadSeenAnnIds();
-    if (!cachedAnnouncements.length) {
+    if (!visible.length) {
       const empty = document.createElement("p");
       empty.className = "pd-empty-note";
-      empty.textContent = "No overtake announcements yet — beat someone in the Top 3 to make headlines!";
+      empty.textContent = "No notifications right now — beat someone in the Top 3 to make headlines!";
       notifList.appendChild(empty);
     } else {
-      cachedAnnouncements.forEach((a) => {
+      visible.forEach((a) => {
         if (a && a.id) seen.add(a.id);
         const card = document.createElement("div");
-        card.className = `notif-item${a.rank === 1 ? " rank-1" : ""}`;
+        const isAdminAnn = a.type === "admin";
+        card.className = `notif-item${a.rank === 1 ? " rank-1" : ""}${isAdminAnn ? " admin-ann" : ""}`;
+        if (isAdminAnn) {
+          const badge = document.createElement("span");
+          badge.className = "notif-admin-tag";
+          badge.textContent = "📢 Admin Announcement";
+          card.appendChild(badge);
+        }
         const msg = document.createElement("span");
         msg.textContent = a.message || "";
         const tm = document.createElement("span");
@@ -5933,8 +5991,127 @@
     }
     if (notifBadge) notifBadge.hidden = true;
     if (hudMenuDot) hudMenuDot.hidden = true;
+  }
+
+  function openNotificationsModal() {
+    if (!notifModal || !notifList) return;
+    renderNotificationsList();
     notifModal.hidden = false;
   }
+
+  function clearUserNotifications() {
+    const cleared = loadClearedAnnIds();
+    const seen = loadSeenAnnIds();
+    cachedAnnouncements.forEach((a) => {
+      if (a && a.id) {
+        cleared.add(a.id);
+        seen.add(a.id);
+      }
+    });
+    saveClearedAnnIds(cleared);
+    saveSeenAnnIds(seen);
+    cachedAnnouncements = [];
+    renderNotificationsList();
+    showPlayerNotice("Notifications cleared.", 1800);
+  }
+
+  // Player Feedback Modal
+  function setFeedbackCategory(cat) {
+    selectedFeedbackCat = ["bug", "idea", "message"].includes(cat) ? cat : "bug";
+    feedbackCatBtns.forEach((b) => b.classList.toggle("active", b.dataset.cat === selectedFeedbackCat));
+  }
+
+  function resetFeedbackForm() {
+    if (feedbackForm) feedbackForm.hidden = false;
+    if (feedbackSentView) feedbackSentView.hidden = true;
+    if (feedbackMessageInput) feedbackMessageInput.value = "";
+    if (feedbackCharCount) feedbackCharCount.textContent = "0 / 1000";
+    if (feedbackError) feedbackError.textContent = "";
+    if (feedbackSendBtn) {
+      feedbackSendBtn.disabled = false;
+      feedbackSendBtn.textContent = "Send Feedback";
+    }
+    setFeedbackCategory("bug");
+  }
+
+  function openFeedbackModal() {
+    if (!feedbackModal) return;
+    resetFeedbackForm();
+    feedbackModal.hidden = false;
+    setTimeout(() => feedbackMessageInput?.focus(), 60);
+  }
+
+  function closeFeedbackModal() {
+    if (feedbackModal) feedbackModal.hidden = true;
+  }
+
+  overlayFeedbackBtn?.addEventListener("click", openFeedbackModal);
+  feedbackCloseBtn?.addEventListener("click", closeFeedbackModal);
+  feedbackDoneBtn?.addEventListener("click", closeFeedbackModal);
+  feedbackAgainBtn?.addEventListener("click", () => {
+    resetFeedbackForm();
+    feedbackMessageInput?.focus();
+  });
+  feedbackModal?.addEventListener("click", (ev) => {
+    if (ev.target === feedbackModal) closeFeedbackModal();
+  });
+  feedbackCatBtns.forEach((btn) => {
+    btn.addEventListener("click", () => setFeedbackCategory(btn.dataset.cat));
+  });
+  feedbackMessageInput?.addEventListener("input", () => {
+    const len = (feedbackMessageInput.value || "").length;
+    if (feedbackCharCount) feedbackCharCount.textContent = `${len} / 1000`;
+    if (feedbackError && feedbackError.textContent) feedbackError.textContent = "";
+  });
+  feedbackForm?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!feedbackMessageInput) return;
+    const message = feedbackMessageInput.value.trim();
+    if (!message) {
+      if (feedbackError) feedbackError.textContent = "Please write a message before sending.";
+      feedbackMessageInput.focus();
+      return;
+    }
+    if (feedbackSendBtn) {
+      feedbackSendBtn.disabled = true;
+      feedbackSendBtn.textContent = "Sending...";
+    }
+    if (feedbackError) feedbackError.textContent = "";
+    try {
+      const payload = {
+        category: selectedFeedbackCat,
+        message,
+        level,
+      };
+      if (window.GoonAPI?.request) {
+        await window.GoonAPI.request("/api/feedback", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+      } else {
+        const resp = await fetch("/api/feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || "Could not send feedback.");
+      }
+      if (feedbackSentPreview) {
+        const lbl = selectedFeedbackCat === "bug" ? "🐞 Bug" : selectedFeedbackCat === "idea" ? "💡 Idea" : "💬 Message";
+        feedbackSentPreview.textContent = `[${lbl}] ${message}`;
+      }
+      if (feedbackForm) feedbackForm.hidden = true;
+      if (feedbackSentView) feedbackSentView.hidden = false;
+      showPlayerNotice("✅ Feedback sent to admin!", 2200);
+    } catch (err) {
+      if (feedbackError) feedbackError.textContent = (err && err.message) || "Failed to send feedback.";
+      if (feedbackSendBtn) {
+        feedbackSendBtn.disabled = false;
+        feedbackSendBtn.textContent = "Send Feedback";
+      }
+    }
+  });
 
   function closeHudMenu() {
     if (hudMenuPopover) hudMenuPopover.hidden = true;
@@ -5959,6 +6136,7 @@
     if (hudMenuDot) hudMenuDot.hidden = true;
     syncRankAndAnnouncements().finally(openNotificationsModal);
   });
+  notifClearBtn?.addEventListener("click", clearUserNotifications);
   notifCloseBtn?.addEventListener("click", () => {
     if (notifModal) notifModal.hidden = true;
   });
@@ -6058,6 +6236,7 @@
     onPlayerDeleted,
     execAdminCheat,
     getAdminCheatState,
+    refreshAnnouncements: syncRankAndAnnouncements,
   };
 
   updateHud();

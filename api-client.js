@@ -685,14 +685,16 @@
       const snapChanged =
         !prevTop3 ||
         JSON.stringify(prevTop3.map((x) => [x.username, x.rank])) !== JSON.stringify(curTop3.map((x) => [x.username, x.rank]));
-      if (changed || snapChanged) {
-        writeLS("gs_lb_ann_v1", { prevTop3: curTop3, announcements: anns.slice(-25) });
+      const trimmed = anns.length > 7;
+      const cappedAnns = anns.slice(-7);
+      if (changed || snapChanged || trimmed) {
+        writeLS("gs_lb_ann_v1", { prevTop3: curTop3, announcements: cappedAnns });
       }
       return {
         leaderboard: ranked.slice(0, 10),
         totalRanked: ranked.length,
         myEntry,
-        announcements: anns.slice().reverse(),
+        announcements: cappedAnns.slice().reverse(),
         staticMode: true,
       };
     }
@@ -751,6 +753,92 @@
         playsByDay: target.playsByDay && typeof target.playsByDay === "object" ? target.playsByDay : {},
         staticMode: true,
       };
+    }
+
+    if (cleanUrl === "/api/feedback" && m === "POST") {
+      const me = getStaticSessionUser();
+      if (!me) throw new Error("Please log in first to send feedback.");
+      const message = String(body.message || "").trim();
+      if (!message) throw new Error("Please type your feedback message.");
+      if (message.length > 1000) throw new Error("Feedback must be 1000 characters or less.");
+      const rawCat = String(body.category || "message").trim().toLowerCase();
+      const category = ["bug", "idea", "message"].includes(rawCat) ? rawCat : "message";
+      const nowSec = Math.floor(Date.now() / 1000);
+      const entry = {
+        id: `fb-${nowSec}-${randomSaltHex().slice(0, 8)}`,
+        username: me.username,
+        category,
+        message,
+        level: Math.max(1, Math.min(999, Number(body.level) || 1)),
+        at: nowSec,
+      };
+      const arr = readLS("gs_static_feedbacks_v1", []);
+      const list = Array.isArray(arr) ? arr.slice() : [];
+      list.push(entry);
+      writeLS("gs_static_feedbacks_v1", list.slice(-200));
+      return { ok: true, feedback: entry, staticMode: true };
+    }
+
+    if (cleanUrl === "/api/admin/feedbacks" && m === "GET") {
+      const me = getStaticSessionUser();
+      if (!me || me.role !== "admin") throw new Error("Admin access required");
+      const arr = readLS("gs_static_feedbacks_v1", []);
+      const sorted = Array.isArray(arr) ? arr.slice().reverse() : [];
+      return { feedbacks: sorted, count: sorted.length, staticMode: true };
+    }
+
+    if (cleanUrl.startsWith("/api/admin/feedbacks/") && m === "DELETE") {
+      const me = getStaticSessionUser();
+      if (!me || me.role !== "admin") throw new Error("Admin access required");
+      const fid = decodeURIComponent(cleanUrl.slice("/api/admin/feedbacks/".length)).trim();
+      const arr = readLS("gs_static_feedbacks_v1", []);
+      const list = Array.isArray(arr) ? arr : [];
+      const next = list.filter((it) => it && String(it.id) !== fid);
+      writeLS("gs_static_feedbacks_v1", next);
+      return { ok: true, removed: fid, count: next.length, staticMode: true };
+    }
+
+    if (cleanUrl === "/api/admin/notifications" && m === "GET") {
+      const me = getStaticSessionUser();
+      if (!me || me.role !== "admin") throw new Error("Admin access required");
+      const annState = readLS("gs_lb_ann_v1", { prevTop3: null, announcements: [] });
+      const capped = Array.isArray(annState.announcements) ? annState.announcements.slice(-7) : [];
+      return { notifications: capped.slice().reverse(), max: 7, staticMode: true };
+    }
+
+    if (cleanUrl === "/api/admin/notifications" && m === "POST") {
+      const me = getStaticSessionUser();
+      if (!me || me.role !== "admin") throw new Error("Admin access required");
+      const message = String(body.message || "").trim();
+      if (!message) throw new Error("Please write an announcement message.");
+      if (message.length > 280) throw new Error("Announcement must be 280 characters or less.");
+      const nowSec = Math.floor(Date.now() / 1000);
+      const entry = {
+        id: `ann-admin-${nowSec}-${randomSaltHex().slice(0, 6)}`,
+        at: nowSec,
+        type: "admin",
+        rank: 0,
+        winner: me.username,
+        winnerScore: 0,
+        overtaken: null,
+        message,
+      };
+      const annState = readLS("gs_lb_ann_v1", { prevTop3: null, announcements: [] });
+      const anns = Array.isArray(annState.announcements) ? annState.announcements.slice() : [];
+      const capped = anns.concat([entry]).slice(-7);
+      writeLS("gs_lb_ann_v1", { prevTop3: annState.prevTop3 ?? null, announcements: capped });
+      return { ok: true, notification: entry, notifications: capped.slice().reverse(), staticMode: true };
+    }
+
+    if (cleanUrl.startsWith("/api/admin/notifications/") && m === "DELETE") {
+      const me = getStaticSessionUser();
+      if (!me || me.role !== "admin") throw new Error("Admin access required");
+      const nid = decodeURIComponent(cleanUrl.slice("/api/admin/notifications/".length)).trim();
+      const annState = readLS("gs_lb_ann_v1", { prevTop3: null, announcements: [] });
+      const anns = Array.isArray(annState.announcements) ? annState.announcements : [];
+      const next = anns.filter((it) => it && String(it.id) !== nid);
+      writeLS("gs_lb_ann_v1", { prevTop3: annState.prevTop3 ?? null, announcements: next });
+      return { ok: true, removed: nid, notifications: next.slice().reverse(), staticMode: true };
     }
 
     if (cleanUrl === "/api/admin/export" && m === "GET") {

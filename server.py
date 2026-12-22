@@ -33,7 +33,11 @@ MANIFEST_PATH = AUDIO_DIR / "manifest.json"
 USERS_PATH = DATA_DIR / "users.json"
 CONFIG_PATH = DATA_DIR / "config.json"
 SESSIONS_PATH = DATA_DIR / "sessions.json"
+FEEDBACKS_PATH = DATA_DIR / "feedbacks.json"
 FACE_PATH = UPLOADS_DIR / "face-sticker.png"
+MAX_ANNOUNCEMENTS = 7
+MAX_FEEDBACKS = 200
+ALLOWED_FEEDBACK_CATEGORIES = {"bug", "idea", "message"}
 
 ALLOWED_AUDIO_CATEGORIES = ("buzz", "hit", "miss", "shoot")
 ALLOWED_AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".m4a", ".webm", ".aac", ".flac"}
@@ -282,7 +286,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             return True
         if norm.lower().endswith(".py"):
             return True
-        if norm in ("data/users.json", "data/sessions.json", "data", "data/"):
+        if norm in ("data/users.json", "data/sessions.json", "data/feedbacks.json", "data/announcements.json", "data", "data/"):
             return True
         return False
 
@@ -321,6 +325,12 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         if path == "/api/admin/export":
             return self._handle_admin_export()
 
+        if path == "/api/admin/feedbacks":
+            return self._handle_admin_list_feedbacks()
+
+        if path == "/api/admin/notifications":
+            return self._handle_admin_list_notifications()
+
         # Protect sensitive files from direct static download
         if self._is_blocked_static(path):
             return self._send_json(403, {"error": "Forbidden"})
@@ -356,6 +366,10 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             return self._handle_save_progress()
         if path == "/api/player/activity":
             return self._handle_player_activity()
+        if path == "/api/feedback":
+            return self._handle_submit_feedback()
+        if path == "/api/admin/notifications":
+            return self._handle_admin_send_notification()
         if path == "/api/admin/import":
             return self._handle_admin_import()
         if path.startswith("/api/audio/"):
@@ -392,6 +406,14 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         if path.startswith("/api/admin/users/"):
             target_username = path[len("/api/admin/users/"):]
             return self._handle_admin_delete_user(target_username)
+
+        if path.startswith("/api/admin/feedbacks/"):
+            fid = path[len("/api/admin/feedbacks/"):]
+            return self._handle_admin_delete_feedback(fid)
+
+        if path.startswith("/api/admin/notifications/"):
+            nid = path[len("/api/admin/notifications/"):]
+            return self._handle_admin_delete_notification(nid)
 
         return self._send_json(404, {"error": "Not found"})
 
@@ -953,6 +975,10 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             state = read_json(ann_path, {"prevTop3": None, "announcements": []})
             prev_top3 = state.get("prevTop3")
             anns = state.get("announcements") if isinstance(state.get("announcements"), list) else []
+            anns_trimmed = False
+            if len(anns) > MAX_ANNOUNCEMENTS:
+                anns = anns[-MAX_ANNOUNCEMENTS:]
+                anns_trimmed = True
             cur_top3 = [{"rank": x["rank"], "username": x["username"], "rating": x["rating"]} for x in ranked[:3]]
             rank_titles = {1: "King Sniper", 2: "Silver Swatter", 3: "Bronze Clapper"}
             rank_icons = {1: "👑", 2: "🥈", 3: "🥉"}
@@ -991,8 +1017,9 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 [(x.get("username"), x.get("rank")) for x in prev_top3]
                 != [(x["username"], x["rank"]) for x in cur_top3]
             )
-            if changed or snap_changed:
-                write_json_atomic(ann_path, {"prevTop3": cur_top3, "announcements": anns[-25:]})
+            if changed or snap_changed or anns_trimmed:
+                anns = anns[-MAX_ANNOUNCEMENTS:]
+                write_json_atomic(ann_path, {"prevTop3": cur_top3, "announcements": anns})
 
         return self._send_json(
             200,
@@ -1003,6 +1030,132 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 "announcements": list(reversed(anns)),
             },
         )
+
+    def _handle_submit_feedback(self):
+        user = self._get_current_user()
+        if not user:
+            return self._send_json(401, {"error": "Please log in first to send feedback."})
+        try:
+            body = self._read_json_body()
+        except Exception:
+            return self._send_json(400, {"error": "Invalid JSON body"})
+
+        message = str(body.get("message", "")).strip()
+        if not message:
+            return self._send_json(400, {"error": "Please type your feedback message."})
+        if len(message) > 1000:
+            return self._send_json(400, {"error": "Feedback must be 1000 characters or less."})
+
+        raw_cat = str(body.get("category", "message")).strip().lower()
+        category = raw_cat if raw_cat in ALLOWED_FEEDBACK_CATEGORIES else "message"
+        try:
+            lvl = max(1, min(999, int(body.get("level", 1))))
+        except (ValueError, TypeError):
+            lvl = 1
+
+        now_ts = int(time.time())
+        entry = {
+            "id": f"fb-{now_ts}-{secrets.token_hex(4)}",
+            "username": user["username"],
+            "category": category,
+            "message": message,
+            "level": lvl,
+            "at": now_ts,
+        }
+        with LOCK:
+            data = read_json(FEEDBACKS_PATH, {"feedbacks": []})
+            items = data.get("feedbacks") if isinstance(data.get("feedbacks"), list) else []
+            items.append(entry)
+            if len(items) > MAX_FEEDBACKS:
+                items = items[-MAX_FEEDBACKS:]
+            write_json_atomic(FEEDBACKS_PATH, {"feedbacks": items})
+
+        return self._send_json(200, {"ok": True, "feedback": entry})
+
+    def _handle_admin_list_feedbacks(self):
+        if not self._require_admin():
+            return
+        with LOCK:
+            data = read_json(FEEDBACKS_PATH, {"feedbacks": []})
+            items = data.get("feedbacks") if isinstance(data.get("feedbacks"), list) else []
+        ordered = list(reversed(items))
+        return self._send_json(200, {"feedbacks": ordered, "count": len(ordered)})
+
+    def _handle_admin_delete_feedback(self, raw_id: str):
+        if not self._require_admin():
+            return
+        fid = str(raw_id or "").strip()
+        if not fid:
+            return self._send_json(400, {"error": "Feedback id required"})
+        with LOCK:
+            data = read_json(FEEDBACKS_PATH, {"feedbacks": []})
+            items = data.get("feedbacks") if isinstance(data.get("feedbacks"), list) else []
+            next_items = [it for it in items if isinstance(it, dict) and str(it.get("id", "")) != fid]
+            if len(next_items) == len(items):
+                return self._send_json(404, {"error": "Feedback not found"})
+            write_json_atomic(FEEDBACKS_PATH, {"feedbacks": next_items})
+        return self._send_json(200, {"ok": True, "removed": fid, "count": len(next_items)})
+
+    def _handle_admin_list_notifications(self):
+        if not self._require_admin():
+            return
+        ann_path = DATA_DIR / "announcements.json"
+        with LOCK:
+            state = read_json(ann_path, {"prevTop3": None, "announcements": []})
+            anns = state.get("announcements") if isinstance(state.get("announcements"), list) else []
+            capped = anns[-MAX_ANNOUNCEMENTS:]
+        return self._send_json(200, {"notifications": list(reversed(capped)), "max": MAX_ANNOUNCEMENTS})
+
+    def _handle_admin_send_notification(self):
+        user = self._require_admin()
+        if not user:
+            return
+        try:
+            body = self._read_json_body()
+        except Exception:
+            return self._send_json(400, {"error": "Invalid JSON body"})
+        message = str(body.get("message", "")).strip()
+        if not message:
+            return self._send_json(400, {"error": "Please write an announcement message."})
+        if len(message) > 280:
+            return self._send_json(400, {"error": "Announcement must be 280 characters or less."})
+        now_ts = int(time.time())
+        entry = {
+            "id": f"ann-admin-{now_ts}-{secrets.token_hex(3)}",
+            "at": now_ts,
+            "type": "admin",
+            "rank": 0,
+            "winner": user["username"],
+            "winnerScore": 0,
+            "overtaken": None,
+            "message": message,
+        }
+        ann_path = DATA_DIR / "announcements.json"
+        with LOCK:
+            state = read_json(ann_path, {"prevTop3": None, "announcements": []})
+            prev_top3 = state.get("prevTop3")
+            anns = state.get("announcements") if isinstance(state.get("announcements"), list) else []
+            anns.append(entry)
+            capped = anns[-MAX_ANNOUNCEMENTS:]
+            write_json_atomic(ann_path, {"prevTop3": prev_top3, "announcements": capped})
+        return self._send_json(200, {"ok": True, "notification": entry, "notifications": list(reversed(capped))})
+
+    def _handle_admin_delete_notification(self, raw_id: str):
+        if not self._require_admin():
+            return
+        nid = str(raw_id or "").strip()
+        if not nid:
+            return self._send_json(400, {"error": "Notification id required"})
+        ann_path = DATA_DIR / "announcements.json"
+        with LOCK:
+            state = read_json(ann_path, {"prevTop3": None, "announcements": []})
+            prev_top3 = state.get("prevTop3")
+            anns = state.get("announcements") if isinstance(state.get("announcements"), list) else []
+            next_anns = [it for it in anns if isinstance(it, dict) and str(it.get("id", "")) != nid]
+            if len(next_anns) == len(anns):
+                return self._send_json(404, {"error": "Notification not found"})
+            write_json_atomic(ann_path, {"prevTop3": prev_top3, "announcements": next_anns})
+        return self._send_json(200, {"ok": True, "removed": nid, "notifications": list(reversed(next_anns))})
 
     def _handle_admin_export(self):
         if not self._require_admin():

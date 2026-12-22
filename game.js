@@ -1213,7 +1213,7 @@
       } else if (level === 11) {
         if (powerCharges.zap < 1) powerCharges.zap = 1;
       }
-      showPlayerNotice(`✨ ${bp.unlockThemeBanner}`, 4200);
+      showPlayerNotice(`✨ ${bp.unlockThemeBanner}`, 2200);
     }
 
     running = true;
@@ -5871,14 +5871,14 @@
     overtakeToast.hidden = false;
     clearTimeout(overtakeToastTimer);
     clearTimeout(overtakeToastFadeTimer);
-    // Keep it brief while actively playing so it never blocks aiming/shooting; full text stays in Alerts!
+    // Keep it super brief while actively playing so it never distracts; full text stays in Alerts!
     const displayMs = running
-      ? (isAdminAnn ? 3200 : 2400)
-      : (isAdminAnn ? 4200 : 3500);
+      ? (isAdminAnn ? 1800 : 1400)
+      : (isAdminAnn ? 2600 : 2200);
     overtakeToastTimer = setTimeout(() => {
       if (!overtakeToast) return;
       overtakeToast.classList.add("is-hiding");
-      overtakeToastFadeTimer = setTimeout(hideOvertakeToastImmediate, 240);
+      overtakeToastFadeTimer = setTimeout(hideOvertakeToastImmediate, 190);
     }, displayMs);
   }
 

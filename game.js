@@ -5854,20 +5854,35 @@
     if (ev.target === playerDetailModal) closePlayerDetail();
   });
 
+  let overtakeToastFadeTimer = null;
+  function hideOvertakeToastImmediate() {
+    clearTimeout(overtakeToastTimer);
+    clearTimeout(overtakeToastFadeTimer);
+    if (!overtakeToast) return;
+    overtakeToast.classList.remove("is-hiding");
+    overtakeToast.hidden = true;
+  }
+
   function showOvertakeToast(message, isAdminAnn = false) {
     if (!overtakeToast || !overtakeToastText || !message) return;
     overtakeToastText.textContent = isAdminAnn && !message.startsWith("📢") ? `📢 ${message}` : message; // safe textContent!
     overtakeToast.classList.toggle("admin-ann", Boolean(isAdminAnn));
+    overtakeToast.classList.remove("is-hiding");
     overtakeToast.hidden = false;
     clearTimeout(overtakeToastTimer);
+    clearTimeout(overtakeToastFadeTimer);
+    // Keep it brief while actively playing so it never blocks aiming/shooting; full text stays in Alerts!
+    const displayMs = running
+      ? (isAdminAnn ? 3200 : 2400)
+      : (isAdminAnn ? 4200 : 3500);
     overtakeToastTimer = setTimeout(() => {
-      if (overtakeToast) overtakeToast.hidden = true;
-    }, isAdminAnn ? 9000 : 7500);
+      if (!overtakeToast) return;
+      overtakeToast.classList.add("is-hiding");
+      overtakeToastFadeTimer = setTimeout(hideOvertakeToastImmediate, 240);
+    }, displayMs);
   }
 
-  overtakeToastClose?.addEventListener("click", () => {
-    if (overtakeToast) overtakeToast.hidden = true;
-  });
+  overtakeToastClose?.addEventListener("click", hideOvertakeToastImmediate);
 
   function loadSeenAnnIds() {
     try {

@@ -1774,7 +1774,7 @@ body {
   top: max(60px, calc(env(safe-area-inset-top) + 56px));
   left: 50%;
   transform: translateX(-50%);
-  z-index: 95;
+  z-index: 45;
   display: inline-flex;
   align-items: center;
   gap: 10px;

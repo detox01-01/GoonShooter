@@ -5865,6 +5865,10 @@
 
   function showOvertakeToast(message, isAdminAnn = false) {
     if (!overtakeToast || !overtakeToastText || !message) return;
+    // Never interrupt when Admin Panel or Notifications modal is already open
+    const adminOpen = !document.getElementById("adminModal")?.hidden;
+    const notifOpen = notifModal && !notifModal.hidden;
+    if (adminOpen || notifOpen) return;
     overtakeToastText.textContent = isAdminAnn && !message.startsWith("📢") ? `📢 ${message}` : message; // safe textContent!
     overtakeToast.classList.toggle("admin-ann", Boolean(isAdminAnn));
     overtakeToast.classList.remove("is-hiding");

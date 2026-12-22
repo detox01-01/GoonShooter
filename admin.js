@@ -223,7 +223,7 @@
 
       renderLevels();
       renderAudioList();
-      loadFeedbacks(true);
+      await loadFeedbacks(true);
 
       // Load existing sticker into preview if no new photo picked yet
       if (!sourceImg && currentConfig.faceSticker) {

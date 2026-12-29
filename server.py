@@ -18,6 +18,7 @@ import mimetypes
 import os
 import re
 import secrets
+import struct
 import threading
 import time
 from http import cookies
@@ -34,10 +35,233 @@ USERS_PATH = DATA_DIR / "users.json"
 CONFIG_PATH = DATA_DIR / "config.json"
 SESSIONS_PATH = DATA_DIR / "sessions.json"
 FEEDBACKS_PATH = DATA_DIR / "feedbacks.json"
+ADMIN_2FA_PATH = DATA_DIR / "admin_2fa.json"
+ADMIN_AUDIT_PATH = DATA_DIR / "admin_audit.json"
+SITE_CONTENT_PATH = DATA_DIR / "site_content.json"
+MEDIA_DIR = DATA_DIR / "media"
+ALLOWED_MEDIA_SLOTS = {"logo", "heroArt", "bgDesktop", "bgMobile", "ogCover"}
+SAFE_IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp"}
+STATE_AUDIO_DIR = DATA_DIR / "audio_states"
 FACE_PATH = UPLOADS_DIR / "face-sticker.png"
+
+ADMIN_COOKIE_NAME = "gs_admin"
+ADMIN_TTL_SEC = 60 * 60 * 8
+ADMIN_RL_LOCK = {}  # ip -> {"count": int, "lockedUntil": float}
+ADMIN_PENDING_TOTP = {}  # {"secret": str, "exp": float}
+LOCAL_ADMIN_SECRET = os.environ.get("ADMIN_SESSION_SECRET") or secrets.token_hex(32)
+
+CLEAN_HTML_ROUTES = {
+    "/": "/home.html",
+    "/play": "/index.html",
+    "/login": "/login.html",
+    "/leaderboard": "/leaderboard.html",
+    "/how-to-play": "/how-to-play.html",
+    "/privacy": "/privacy.html",
+    "/terms": "/terms.html",
+    "/admin-portal": "/admin-portal.html",
+    "/content-editor": "/content-editor.html",
+}
+
+
+def _b64url_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(s: str) -> bytes:
+    pad = "=" * (-len(s) % 4)
+    return base64.urlsafe_b64decode(s + pad)
+
+
+ALLOWED_IMAGE_DATA_PREFIXES = (
+    "data:image/png;base64,",
+    "data:image/jpeg;base64,",
+    "data:image/webp;base64,",
+)
+RESERVED_USERNAMES = {"admin", "__proto__", "constructor", "prototype", "tostring", "valueof"}
+
+
+def is_safe_image_data_url(url: str) -> bool:
+    s = str(url or "").strip().lower()
+    return any(s.startswith(pfx) for pfx in ALLOWED_IMAGE_DATA_PREFIXES)
+
+
+def mask_email(email: str) -> str:
+    s = str(email or "").strip()
+    if "@" not in s:
+        return ""
+    local, dom = s.split("@", 1)
+    return f"{local[:1]}***@{dom}" if local else ""
+
+
+def parse_cookie_header(header_val: str) -> dict[str, str]:
+    """Tolerant cookie parser that ignores malformed third-party cookies like Google's JSON `g_state`."""
+    out: dict[str, str] = {}
+    for part in str(header_val or "").split(";"):
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        if k:
+            out[k] = unquote(v)
+    return out
+
+
+def sign_admin_token(username: str) -> str:
+    now_ms = int(time.time() * 1000)
+    payload = {"u": username, "role": "admin", "iat": now_ms, "exp": now_ms + ADMIN_TTL_SEC * 1000}
+    body = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    sig = _b64url_encode(hmac.new(LOCAL_ADMIN_SECRET.encode("utf-8"), body.encode("ascii"), hashlib.sha256).digest())
+    return f"v2.{body}.{sig}"
+
+
+def verify_admin_token(tok: str) -> dict | None:
+    try:
+        parts = str(tok or "").split(".")
+        if len(parts) != 3 or parts[0] != "v2":
+            return None
+        _, body, sig = parts
+        expected = _b64url_encode(hmac.new(LOCAL_ADMIN_SECRET.encode("utf-8"), body.encode("ascii"), hashlib.sha256).digest())
+        if not hmac.compare_digest(sig, expected):
+            return None
+        payload = json.loads(_b64url_decode(body).decode("utf-8"))
+        if payload.get("role") != "admin" or payload.get("exp", 0) < int(time.time() * 1000):
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+def generate_totp_secret() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def verify_totp_code(secret_b32: str, code: str, window: int = 1) -> bool:
+    code = re.sub(r"\s+", "", str(code or ""))
+    if not re.fullmatch(r"\d{6}", code):
+        return False
+    try:
+        s = secret_b32.upper().strip()
+        pad = "=" * (-len(s) % 8)
+        key = base64.b32decode(s + pad)
+    except Exception:
+        return False
+    step = int(time.time() // 30)
+    for w in range(-window, window + 1):
+        msg = struct.pack(">Q", step + w)
+        digest = hmac.new(key, msg, hashlib.sha1).digest()
+        off = digest[-1] & 0x0F
+        val = (struct.unpack(">I", digest[off : off + 4])[0] & 0x7FFFFFFF) % 1000000
+        if hmac.compare_digest(f"{val:06d}", code):
+            return True
+    return False
+
+
+def build_otpauth_uri(username: str, secret: str) -> str:
+    from urllib.parse import quote
+    issuer = "Goon Shooter Admin"
+    return f"otpauth://totp/{quote(issuer + ':' + username)}?secret={quote(secret)}&issuer={quote(issuer)}&digits=6&period=30"
+
+
+def log_local_audit(action: str, detail: str, ip: str = ""):
+    try:
+        ip_h = hashlib.sha256(str(ip).encode("utf-8")).hexdigest()[:10]
+        rows = read_json(ADMIN_AUDIT_PATH, [])
+        if not isinstance(rows, list):
+            rows = []
+        rows.append({"at": int(time.time()), "action": str(action)[:48], "detail": str(detail)[:180], "ip": ip_h})
+        write_json_atomic(ADMIN_AUDIT_PATH, rows[-100:])
+    except Exception:
+        pass
+
+STATE_ALIASES = {
+    "kerala": "KL", "kl": "KL",
+    "tamil nadu": "TN", "tn": "TN",
+    "karnataka": "KA", "ka": "KA",
+    "maharashtra": "MH", "mh": "MH",
+    "andhra pradesh": "AP", "ap": "AP",
+    "telangana": "TS", "tg": "TS", "ts": "TS",
+    "delhi": "DL", "dl": "DL",
+    "goa": "GA", "ga": "GA",
+    "west bengal": "WB", "wb": "WB",
+    "gujarat": "GJ", "gj": "GJ",
+    "rajasthan": "RJ", "rj": "RJ",
+    "uttar pradesh": "UP", "up": "UP",
+    "punjab": "PB", "pb": "PB",
+    "haryana": "HR", "hr": "HR",
+    "bihar": "BR", "br": "BR",
+    "odisha": "OR", "orissa": "OR", "or": "OR", "od": "OR",
+    "madhya pradesh": "MP", "mp": "MP",
+    "assam": "AS", "as": "AS",
+}
+
+
+def normalize_region_code(raw) -> str:
+    s = str(raw or "").strip().lower()
+    if not s or s in ("default", "all"):
+        return "default"
+    if s in STATE_ALIASES:
+        return STATE_ALIASES[s]
+    cleaned = re.sub(r"[^A-Z0-9_-]+", "_", str(raw or "").strip().upper())[:24]
+    return cleaned or "default"
+
+
+def build_audio_payload(player_region: str = "default", cfg: dict | None = None) -> dict:
+    if cfg is None:
+        cfg = read_json(CONFIG_PATH, dict(DEFAULT_CONFIG))
+    disabled = set(cfg.get("disabledDefaultAudio") or [])
+    base = sync_manifest()
+    default_pools = {cat: list(base.get(cat, [])) for cat in ALLOWED_AUDIO_CATEGORIES}
+
+    state_pools: dict[str, dict[str, list[str]]] = {}
+    if STATE_AUDIO_DIR.exists():
+        for st_dir in sorted(STATE_AUDIO_DIR.iterdir(), key=lambda p: p.name.lower()):
+            if not st_dir.is_dir():
+                continue
+            code = normalize_region_code(st_dir.name)
+            if code == "default":
+                continue
+            pack = {cat: [] for cat in ALLOWED_AUDIO_CATEGORIES}
+            for cat in ALLOWED_AUDIO_CATEGORIES:
+                cdir = st_dir / cat
+                if cdir.is_dir():
+                    for f in sorted(cdir.iterdir(), key=lambda p: p.name.lower()):
+                        if f.is_file() and f.suffix.lower() in ALLOWED_AUDIO_EXTS:
+                            pack[cat].append(f"data/audio_states/{code}/{cat}/{f.name}")
+            state_pools[code] = pack
+
+    effective_default = {
+        cat: [u for u in default_pools[cat] if u not in disabled]
+        for cat in ALLOWED_AUDIO_CATEGORIES
+    }
+    p_reg = normalize_region_code(player_region)
+    st_pack = state_pools.get(p_reg) if p_reg != "default" else None
+    active = {
+        cat: (list(st_pack[cat]) if (st_pack and st_pack.get(cat)) else list(effective_default[cat]))
+        for cat in ALLOWED_AUDIO_CATEGORIES
+    }
+    states_list = sorted(
+        ({normalize_region_code(x) for x in (cfg.get("audioStates") or [])} | set(state_pools.keys()))
+        - {"default"}
+    )
+    state_labels = cfg.get("audioStateLabels") if isinstance(cfg.get("audioStateLabels"), dict) else {}
+    return {
+        "buzzFirst": base.get("buzzFirst", "audio/buzz/buzz1.mp3"),
+        "buzz": active["buzz"],
+        "hit": active["hit"],
+        "miss": active["miss"],
+        "shoot": active["shoot"],
+        "builtinShootEnabled": "builtin://shoot" not in disabled,
+        "disabledDefaultAudio": sorted(disabled),
+        "activeRegion": p_reg,
+        "defaultPools": default_pools,
+        "statePools": state_pools,
+        "audioStates": states_list,
+        "audioStateLabels": state_labels,
+    }
 MAX_ANNOUNCEMENTS = 7
 MAX_FEEDBACKS = 200
-ALLOWED_FEEDBACK_CATEGORIES = {"bug", "idea", "message"}
+ALLOWED_FEEDBACK_CATEGORIES = {"bug", "idea", "message", "report"}
 
 ALLOWED_AUDIO_CATEGORIES = ("buzz", "hit", "miss", "shoot")
 ALLOWED_AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".m4a", ".webm", ".aac", ".flac"}
@@ -222,13 +446,9 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         # Check cookie first
         cookie_hdr = self.headers.get("Cookie", "")
         if cookie_hdr:
-            c = cookies.SimpleCookie()
-            try:
-                c.load(cookie_hdr)
-                if SESSION_COOKIE_NAME in c:
-                    return c[SESSION_COOKIE_NAME].value
-            except Exception:
-                pass
+            parsed = parse_cookie_header(cookie_hdr)
+            if SESSION_COOKIE_NAME in parsed:
+                return parsed[SESSION_COOKIE_NAME]
         # Optional Authorization: Bearer <token> fallback
         auth = self.headers.get("Authorization", "")
         if auth.lower().startswith("bearer "):
@@ -261,32 +481,51 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 "accountId": matched_user.get("accountId") or str(matched_user.get("createdAt", "")),
                 "bestScore": int(matched_user.get("bestScore", 0)),
                 "avatar": matched_user.get("avatar"),
+                "customFace": matched_user.get("customFace"),
+                "customFaceScale": float(matched_user.get("customFaceScale", 1.05) or 1.05),
                 "highestLevel": int(matched_user.get("highestLevel", 0)),
                 "levelsCompleted": int(matched_user.get("levelsCompleted", 0)),
                 "progress": matched_user.get("progress"),
+                "googleLinked": bool(matched_user.get("googleSub")),
+                "googleEmail": matched_user.get("googleEmail") or "",
             }
 
+    def _get_admin_session(self) -> dict | None:
+        raw_cookie = self.headers.get("Cookie", "")
+        if raw_cookie:
+            parsed = parse_cookie_header(raw_cookie)
+            if ADMIN_COOKIE_NAME in parsed:
+                return verify_admin_token(parsed[ADMIN_COOKIE_NAME])
+        return None
+
     def _require_admin(self) -> dict | None:
-        user = self._get_current_user()
-        if not user:
-            self._send_json(401, {"error": "Login required"})
-            return None
-        if user.get("role") != "admin":
-            self._send_json(403, {"error": "Admin access required"})
-            return None
-        return user
+        sess = self._get_admin_session()
+        if sess:
+            return {"username": sess.get("u", "admin"), "role": "admin"}
+        self._send_json(403, {"error": "Unauthorized."})
+        return None
 
     def _is_blocked_static(self, rel_path: str) -> bool:
         norm = rel_path.replace("\\", "/").lstrip("/")
         if not norm:
             return False
         parts = norm.split("/")
-        # Block dotfiles, Python scripts, and sensitive flat-file JSONs
+        # Block dotfiles, Python scripts, helper scripts, and sensitive flat-file JSONs
         if any(p.startswith(".") for p in parts):
             return True
-        if norm.lower().endswith(".py"):
+        if norm.lower().endswith(".py") or norm.startswith("scripts/"):
             return True
-        if norm in ("data/users.json", "data/sessions.json", "data/feedbacks.json", "data/announcements.json", "data", "data/"):
+        if norm in (
+            "data/users.json",
+            "data/sessions.json",
+            "data/feedbacks.json",
+            "data/announcements.json",
+            "data/admin_2fa.json",
+            "data/admin_audit.json",
+            "data/site_content.json",
+            "data",
+            "data/",
+        ):
             return True
         return False
 
@@ -294,26 +533,107 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
 
+        if path == "/api/public/auth-config":
+            cid = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+            return self._send_json(200, {"googleEnabled": bool(cid), "googleClientId": cid})
+
+        if path.startswith("/api/media/"):
+            slot = path[len("/api/media/"):].strip("/")
+            if slot not in ALLOWED_MEDIA_SLOTS:
+                return self._send_json(404, {"error": "Media not found"})
+            media_path = MEDIA_DIR / f"{slot}.json"
+            if not media_path.exists():
+                return self._send_json(404, {"error": "Media not found"})
+            rec = read_json(media_path, {})
+            data_url = str(rec.get("dataUrl") or "")
+            if not data_url.startswith("data:") or ";base64," not in data_url:
+                return self._send_json(404, {"error": "Media not found"})
+            header, b64 = data_url.split(",", 1)
+            mime = header[5:].split(";", 1)[0].strip().lower()
+            if mime not in SAFE_IMAGE_MIMES:
+                return self._send_json(404, {"error": "Media not found"})
+            try:
+                blob = base64.b64decode(b64)
+            except Exception:
+                return self._send_json(404, {"error": "Corrupt media"})
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(blob)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+            self.end_headers()
+            self.wfile.write(blob)
+            return
+
+        if path == "/api/content":
+            with LOCK:
+                saved = read_json(SITE_CONTENT_PATH, {})
+            if not isinstance(saved, dict):
+                saved = {}
+            return self._send_json(200, {"content": saved.get("content") or {}, "updatedAt": saved.get("updatedAt")})
+
         if path == "/api/health":
             return self._send_json(200, {"ok": True})
 
+        if path == "/api/admin/session":
+            sess = self._get_admin_session()
+            tfa = read_json(ADMIN_2FA_PATH, {})
+            enabled = bool(tfa.get("enabled") and tfa.get("secret"))
+            if not sess:
+                return self._send_json(200, {"authenticated": False, "totpEnabled": enabled})
+            return self._send_json(
+                200,
+                {
+                    "authenticated": True,
+                    "username": sess.get("u", "admin"),
+                    "totpEnabled": enabled,
+                    "totpSource": "local" if enabled else "none",
+                    "expiresAt": sess.get("exp"),
+                },
+            )
+
+        if path == "/api/admin/audit":
+            if not self._require_admin():
+                return
+            rows = read_json(ADMIN_AUDIT_PATH, [])
+            if not isinstance(rows, list):
+                rows = []
+            return self._send_json(200, {"entries": list(reversed(rows))})
+
         if path == "/api/config":
+            me = self._get_current_user()
+            p_reg = "default"
+            if me and me.get("username"):
+                with LOCK:
+                    udata = read_json(USERS_PATH, {"users": []})
+                    for u in udata.get("users", []):
+                        if u.get("username", "").casefold() == me["username"].casefold():
+                            loc = u.get("location") if isinstance(u.get("location"), dict) else {}
+                            if loc.get("region"):
+                                p_reg = loc["region"]
+                            break
             with LOCK:
                 cfg = read_json(CONFIG_PATH, dict(DEFAULT_CONFIG))
-                audio = sync_manifest()
+                audio = build_audio_payload(p_reg, cfg)
             return self._send_json(200, {"config": cfg, "audio": audio})
 
         if path == "/api/audio":
             with LOCK:
-                audio = list_audio_files()
+                audio = build_audio_payload("default")
             return self._send_json(200, {"audio": audio})
 
         if path == "/api/auth/me":
             user = self._get_current_user()
-            return self._send_json(200, {"user": user})
+            admin_sess = self._get_admin_session()
+            return self._send_json(200, {"user": user, "adminAuthenticated": bool(admin_sess)})
 
         if path == "/api/leaderboard":
             return self._handle_leaderboard()
+
+        if path == "/api/leaderboard/me":
+            me = self._get_current_user()
+            return self._send_json(200, {"myEntry": None if not me else {"username": me["username"], "isMe": True}})
 
         if path.startswith("/api/leaderboard/player/"):
             target_username = path[len("/api/leaderboard/player/"):]
@@ -335,11 +655,33 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         if self._is_blocked_static(path):
             return self._send_json(403, {"error": "Forbidden"})
 
+        # Clean multi-page routing (matches Vercel rewrites!)
+        clean_path = path.rstrip("/") or "/"
+        if clean_path in CLEAN_HTML_ROUTES:
+            target = BASE_DIR / CLEAN_HTML_ROUTES[clean_path].lstrip("/")
+            if target.exists():
+                self.path = CLEAN_HTML_ROUTES[clean_path]
+                path = CLEAN_HTML_ROUTES[clean_path]
+
         # Disable caching for JSON/PNG uploads & JS/CSS during live edits
         if path.startswith("/data/uploads/") or path.endswith((".json", ".js", ".css", ".html")) or path == "/":
             self.send_cache_nostore = True
         else:
             self.send_cache_nostore = False
+
+        # Branded 404 for unknown clean page paths
+        candidate = BASE_DIR / path.lstrip("/")
+        if not candidate.exists() and not path.startswith("/api/") and "." not in Path(path).name:
+            fourohfour = BASE_DIR / "404.html"
+            if fourohfour.exists():
+                self.send_response(404)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                data = fourohfour.read_bytes()
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
 
         return super().do_GET()
 
@@ -352,8 +694,56 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
 
+        if path.startswith("/api/admin/media/"):
+            if not self._require_admin():
+                return
+            slot = path[len("/api/admin/media/"):].strip("/")
+            if slot not in ALLOWED_MEDIA_SLOTS:
+                return self._send_json(400, {"error": "Invalid image slot."})
+            try:
+                body = self._read_json_body()
+            except Exception:
+                return self._send_json(400, {"error": "Invalid JSON body"})
+            data_url = str(body.get("dataUrl") or "").strip()
+            if not data_url.startswith("data:") or ";base64," not in data_url:
+                return self._send_json(400, {"error": "Only PNG, JPEG, or WebP images are allowed."})
+            mime = data_url.split(";", 1)[0][5:].strip().lower()
+            if mime not in SAFE_IMAGE_MIMES:
+                return self._send_json(400, {"error": "Only PNG, JPEG, or WebP images are allowed."})
+            if len(data_url) > 1_400_000:
+                return self._send_json(400, {"error": "Compressed image is too large (max ~1 MB)."})
+            MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+            ver = int(time.time() * 1000)
+            url = f"/api/media/{slot}?v={ver}"
+            with LOCK:
+                write_json_atomic(MEDIA_DIR / f"{slot}.json", {"dataUrl": data_url, "updatedAt": ver})
+                saved = read_json(SITE_CONTENT_PATH, {})
+                all_c = saved.get("content") if isinstance(saved.get("content"), dict) else {}
+                branding = dict(all_c.get("branding")) if isinstance(all_c.get("branding"), dict) else {}
+                branding[slot] = url
+                all_c["branding"] = branding
+                write_json_atomic(SITE_CONTENT_PATH, {"content": all_c, "updatedAt": int(ver / 1000)})
+            log_local_audit("media_upload", f"Updated site image: {slot}", self.client_address[0] if self.client_address else "")
+            return self._send_json(200, {"ok": True, "slot": slot, "url": url, "content": all_c})
+
+        if path == "/api/admin/login":
+            return self._handle_admin_login()
+        if path == "/api/admin/logout":
+            return self._handle_admin_logout()
+        if path == "/api/admin/play-session":
+            return self._handle_admin_play_session()
+        if path == "/api/admin/2fa/setup":
+            return self._handle_admin_2fa_setup()
+        if path == "/api/admin/2fa/enable":
+            return self._handle_admin_2fa_enable()
+        if path == "/api/admin/2fa/disable":
+            return self._handle_admin_2fa_disable()
         if path == "/api/auth/login":
             return self._handle_login()
+        if path == "/api/auth/google":
+            return self._handle_google_auth()
+        if path == "/api/player/link-google":
+            return self._handle_link_google()
         if path == "/api/auth/logout":
             return self._handle_logout()
         if path == "/api/auth/password":
@@ -362,6 +752,10 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             return self._handle_save_score()
         if path == "/api/player/avatar":
             return self._handle_save_avatar()
+        if path == "/api/player/location":
+            return self._handle_save_location()
+        if path == "/api/player/face":
+            return self._handle_save_player_face()
         if path == "/api/player/progress":
             return self._handle_save_progress()
         if path == "/api/player/activity":
@@ -372,6 +766,10 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             return self._handle_admin_send_notification()
         if path == "/api/admin/import":
             return self._handle_admin_import()
+        if path == "/api/audio/default-toggle":
+            return self._handle_audio_default_toggle()
+        if path == "/api/audio-states":
+            return self._handle_save_audio_state()
         if path.startswith("/api/audio/"):
             cat = path[len("/api/audio/"):].strip("/")
             return self._handle_audio_upload(cat)
@@ -387,11 +785,176 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         if path == "/api/config":
             return self._handle_update_config()
 
+        if path == "/api/admin/content":
+            if not self._require_admin():
+                return
+            try:
+                body = self._read_json_body()
+            except Exception:
+                return self._send_json(400, {"error": "Invalid JSON body"})
+            page_key = str(body.get("page", "")).strip()
+            pd = body.get("data")
+            if page_key not in ("home", "howToPlay", "privacy", "terms", "leaderboard", "login", "notFound", "maintenance", "ageGate", "branding") or not isinstance(pd, dict):
+                return self._send_json(400, {"error": "Invalid content page or payload."})
+
+            def cap(v, m):
+                return str("" if v is None else v).strip()[:m]
+
+            def safe_url(v):
+                s = str(v or "").strip()
+                return s[:300] if s.lower().startswith(("http://", "https://")) else ""
+
+            if page_key == "home":
+                cleaned = {
+                    "heroBadge": cap(pd.get("heroBadge"), 120),
+                    "heroTitle": cap(pd.get("heroTitle"), 180),
+                    "heroLead": cap(pd.get("heroLead"), 600),
+                    "heroCtaPrimary": cap(pd.get("heroCtaPrimary"), 60),
+                    "heroCtaSecondary": cap(pd.get("heroCtaSecondary"), 60),
+                    "heroCardTitle": cap(pd.get("heroCardTitle"), 100),
+                    "heroCardDesc": cap(pd.get("heroCardDesc"), 400),
+                    "topHeading": cap(pd.get("topHeading"), 100),
+                    "featuresHeading": cap(pd.get("featuresHeading"), 120),
+                    "features": [
+                        {"icon": cap(f.get("icon"), 16), "title": cap(f.get("title"), 100), "body": cap(f.get("body"), 500)}
+                        for f in (pd.get("features") or [])[:12] if isinstance(f, dict)
+                    ],
+                    "stepsHeading": cap(pd.get("stepsHeading"), 120),
+                    "steps": [
+                        {"icon": cap(s.get("icon"), 16), "title": cap(s.get("title"), 100), "body": cap(s.get("body"), 500)}
+                        for s in (pd.get("steps") or [])[:12] if isinstance(s, dict)
+                    ],
+                    "faqHeading": cap(pd.get("faqHeading"), 120),
+                    "faqs": [
+                        {"q": cap(q.get("q"), 240), "a": cap(q.get("a"), 1500)}
+                        for q in (pd.get("faqs") or [])[:25] if isinstance(q, dict)
+                    ],
+                    "instagramUrl": safe_url(pd.get("instagramUrl")),
+                    "instagramHandle": cap(pd.get("instagramHandle"), 60),
+                }
+            elif page_key == "howToPlay":
+                cleaned = {
+                    "title": cap(pd.get("title"), 140),
+                    "lead": cap(pd.get("lead"), 400),
+                    "ctaText": cap(pd.get("ctaText"), 60),
+                    "sections": [
+                        {"title": cap(s.get("title"), 140), "body": cap(s.get("body"), 4000)}
+                        for s in (pd.get("sections") or [])[:25] if isinstance(s, dict)
+                    ],
+                }
+            elif page_key == "leaderboard":
+                cleaned = {
+                    "title": cap(pd.get("title"), 120),
+                    "subtitle": cap(pd.get("subtitle"), 200),
+                    "ctaText": cap(pd.get("ctaText"), 60),
+                }
+            elif page_key == "login":
+                cleaned = {
+                    "title": cap(pd.get("title"), 100),
+                    "subtitle": cap(pd.get("subtitle"), 300),
+                    "nickLabel": cap(pd.get("nickLabel"), 60),
+                    "nickPlaceholder": cap(pd.get("nickPlaceholder"), 80),
+                    "passLabel": cap(pd.get("passLabel"), 60),
+                    "passHint": cap(pd.get("passHint"), 180),
+                    "submitText": cap(pd.get("submitText"), 60),
+                }
+            elif page_key == "notFound":
+                cleaned = {
+                    "emoji": cap(pd.get("emoji"), 16),
+                    "title": cap(pd.get("title"), 120),
+                    "message": cap(pd.get("message"), 300),
+                    "homeBtnText": cap(pd.get("homeBtnText"), 40),
+                    "playBtnText": cap(pd.get("playBtnText"), 40),
+                }
+            elif page_key == "maintenance":
+                cleaned = {
+                    "enabled": bool(pd.get("enabled", False)),
+                    "emoji": cap(pd.get("emoji"), 16),
+                    "title": cap(pd.get("title"), 140),
+                    "message": cap(pd.get("message"), 600),
+                    "eta": cap(pd.get("eta"), 80),
+                    "instagramUrl": safe_url(pd.get("instagramUrl")),
+                    "instagramHandle": cap(pd.get("instagramHandle"), 60),
+                }
+            elif page_key == "ageGate":
+                cleaned = {
+                    "enabled": bool(pd.get("enabled", False)),
+                    "badge": cap(pd.get("badge"), 60),
+                    "title": cap(pd.get("title"), 120),
+                    "message": cap(pd.get("message"), 500),
+                    "audioHint": cap(pd.get("audioHint"), 180),
+                    "confirmText": cap(pd.get("confirmText"), 50),
+                    "leaveText": cap(pd.get("leaveText"), 50),
+                }
+            elif page_key == "branding":
+                def clamp_f(val, lo, hi, fb):
+                    try:
+                        n = float(val)
+                        return max(lo, min(hi, n))
+                    except Exception:
+                        return fb
+                with LOCK:
+                    prev_saved = read_json(SITE_CONTENT_PATH, {})
+                    prev_c = prev_saved.get("content") if isinstance(prev_saved.get("content"), dict) else {}
+                    prev_b = dict(prev_c.get("branding")) if isinstance(prev_c.get("branding"), dict) else {}
+                prev_b["bgBlurDesktop"] = clamp_f(pd.get("bgBlurDesktop"), 0.0, 12.0, 1.0)
+                prev_b["bgBlurMobile"] = clamp_f(pd.get("bgBlurMobile"), 0.0, 12.0, 0.8)
+                prev_b["bgBrightness"] = clamp_f(pd.get("bgBrightness"), 0.45, 1.1, 0.86)
+                cleaned = prev_b
+            elif page_key in ("privacy", "terms"):
+                cleaned = {
+                    "title": cap(pd.get("title"), 140),
+                    "updatedLabel": cap(pd.get("updatedLabel"), 60),
+                    "sections": [
+                        {"title": cap(s.get("title"), 140), "body": cap(s.get("body"), 4000)}
+                        for s in (pd.get("sections") or [])[:30] if isinstance(s, dict)
+                    ],
+                }
+
+            now_ts = int(time.time())
+            with LOCK:
+                saved = read_json(SITE_CONTENT_PATH, {})
+                all_c = saved.get("content") if isinstance(saved.get("content"), dict) else {}
+                all_c[page_key] = cleaned
+                write_json_atomic(SITE_CONTENT_PATH, {"content": all_c, "updatedAt": now_ts})
+            log_local_audit("content_update", f"Updated page: {page_key}", self.client_address[0] if self.client_address else "")
+            return self._send_json(200, {"ok": True, "page": page_key, "content": all_c, "updatedAt": now_ts})
+
         return self._send_json(404, {"error": "Not found"})
 
     def do_DELETE(self):
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
+
+        if path.startswith("/api/admin/media/"):
+            if not self._require_admin():
+                return
+            slot = path[len("/api/admin/media/"):].strip("/")
+            if slot not in ALLOWED_MEDIA_SLOTS:
+                return self._send_json(400, {"error": "Invalid image slot."})
+            now_ts = int(time.time())
+            with LOCK:
+                media_path = MEDIA_DIR / f"{slot}.json"
+                if media_path.exists():
+                    media_path.unlink()
+                saved = read_json(SITE_CONTENT_PATH, {})
+                all_c = saved.get("content") if isinstance(saved.get("content"), dict) else {}
+                if isinstance(all_c.get("branding"), dict):
+                    all_c["branding"].pop(slot, None)
+                write_json_atomic(SITE_CONTENT_PATH, {"content": all_c, "updatedAt": now_ts})
+            log_local_audit("media_reset", f"Reset site image: {slot}", self.client_address[0] if self.client_address else "")
+            return self._send_json(200, {"ok": True, "slot": slot, "content": all_c})
+
+        if path.startswith("/api/audio-states/"):
+            code = path[len("/api/audio-states/"):].strip("/")
+            return self._handle_delete_audio_state(code)
+
+        if path.startswith("/api/audio/state/"):
+            rest = path[len("/api/audio/state/"):].strip("/")
+            parts = rest.split("/")
+            if len(parts) == 3:
+                return self._handle_state_audio_delete(parts[0], parts[1], parts[2])
+            return self._send_json(400, {"error": "Invalid state audio delete path"})
 
         if path.startswith("/api/audio/"):
             rest = path[len("/api/audio/"):].strip("/")
@@ -402,6 +965,16 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/face":
             return self._handle_face_delete()
+
+        if path == "/api/player/face":
+            return self._handle_delete_player_face()
+
+        if path == "/api/player/account":
+            return self._handle_delete_own_account()
+
+        if path.startswith("/api/admin/users/") and path.endswith("/avatar"):
+            target_username = path[len("/api/admin/users/"):-len("/avatar")].strip("/")
+            return self._handle_admin_delete_user_avatar(target_username)
 
         if path.startswith("/api/admin/users/"):
             target_username = path[len("/api/admin/users/"):]
@@ -416,6 +989,343 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             return self._handle_admin_delete_notification(nid)
 
         return self._send_json(404, {"error": "Not found"})
+
+    def _handle_admin_login(self):
+        ip = self.client_address[0] if self.client_address else "local"
+        rl = ADMIN_RL_LOCK.get(ip) or {"count": 0, "lockedUntil": 0}
+        if rl["lockedUntil"] > time.time():
+            return self._send_json(429, {"error": "Too many failed attempts. Locked for 15 minutes."})
+        try:
+            body = self._read_json_body()
+        except Exception:
+            return self._send_json(400, {"error": "Invalid JSON body"})
+        username = str(body.get("username", "")).strip()
+        password = str(body.get("password", ""))
+        totp_code = str(body.get("totpCode", "")).strip()
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            admin_user = next((u for u in users_data.get("users", []) if u.get("role") == "admin"), None)
+        if not admin_user or username.casefold() != admin_user["username"].casefold() or not verify_password(password, admin_user["salt"], admin_user["hash"]):
+            rl["count"] += 1
+            if rl["count"] >= 5:
+                rl["lockedUntil"] = time.time() + 900
+            ADMIN_RL_LOCK[ip] = rl
+            log_local_audit("admin_login_fail", f"Failed login ({rl['count']}/5)", ip)
+            return self._send_json(429 if rl["lockedUntil"] else 401, {"error": "Invalid admin credentials."})
+
+        tfa = read_json(ADMIN_2FA_PATH, {})
+        if tfa.get("enabled") and tfa.get("secret"):
+            if not verify_totp_code(tfa["secret"], totp_code, 1):
+                rl["count"] += 1
+                if rl["count"] >= 5:
+                    rl["lockedUntil"] = time.time() + 900
+                ADMIN_RL_LOCK[ip] = rl
+                log_local_audit("admin_2fa_fail", f"Invalid 2FA ({rl['count']}/5)", ip)
+                return self._send_json(401, {"error": "Invalid 6-digit authenticator code.", "requireTotp": True})
+
+        ADMIN_RL_LOCK.pop(ip, None)
+        tok = sign_admin_token(admin_user["username"])
+        log_local_audit("admin_login", "Signed in (local)", ip)
+        cookie_hdr = f"{ADMIN_COOKIE_NAME}={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age={ADMIN_TTL_SEC}"
+        return self._send_json(
+            200,
+            {"ok": True, "authenticated": True, "username": admin_user["username"], "totpEnabled": bool(tfa.get("enabled"))},
+            extra_headers=[("Set-Cookie", cookie_hdr)],
+        )
+
+    def _handle_admin_logout(self):
+        ip = self.client_address[0] if self.client_address else "local"
+        log_local_audit("admin_logout", "Locked admin session", ip)
+        cookie_hdr = f"{ADMIN_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+        return self._send_json(200, {"ok": True}, extra_headers=[("Set-Cookie", cookie_hdr)])
+
+    def _handle_admin_play_session(self):
+        admin = self._require_admin()
+        if not admin:
+            return
+        cookie_hdr = self._issue_player_cookie(admin["username"])
+        log_local_audit("admin_play_session", "Opened /play as admin", self.client_address[0] if self.client_address else "")
+        return self._send_json(200, {"ok": True, "username": admin["username"]}, extra_headers=[("Set-Cookie", cookie_hdr)])
+
+    def _handle_admin_2fa_setup(self):
+        admin = self._require_admin()
+        if not admin:
+            return
+        sec = generate_totp_secret()
+        ADMIN_PENDING_TOTP["secret"] = sec
+        ADMIN_PENDING_TOTP["exp"] = time.time() + 600
+        return self._send_json(200, {"ok": True, "secret": sec, "otpauthUri": build_otpauth_uri(admin["username"], sec)})
+
+    def _handle_admin_2fa_enable(self):
+        if not self._require_admin():
+            return
+        body = self._read_json_body()
+        sec = ADMIN_PENDING_TOTP.get("secret")
+        if not sec or ADMIN_PENDING_TOTP.get("exp", 0) < time.time():
+            return self._send_json(400, {"error": "Setup expired. Click Setup 2FA again."})
+        if not verify_totp_code(sec, body.get("code", ""), 1):
+            return self._send_json(400, {"error": "Code did not match."})
+        write_json_atomic(ADMIN_2FA_PATH, {"enabled": True, "secret": sec, "enabledAt": int(time.time())})
+        ADMIN_PENDING_TOTP.clear()
+        log_local_audit("2fa_enabled", "Enabled local TOTP 2FA", self.client_address[0] if self.client_address else "")
+        return self._send_json(200, {"ok": True, "totpEnabled": True})
+
+    def _handle_admin_2fa_disable(self):
+        if not self._require_admin():
+            return
+        body = self._read_json_body()
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            admin_user = next((u for u in users_data.get("users", []) if u.get("role") == "admin"), None)
+        if not admin_user or not verify_password(str(body.get("password", "")), admin_user["salt"], admin_user["hash"]):
+            return self._send_json(401, {"error": "Current password required."})
+        tfa = read_json(ADMIN_2FA_PATH, {})
+        if tfa.get("enabled") and not verify_totp_code(tfa.get("secret", ""), body.get("code", ""), 1):
+            return self._send_json(401, {"error": "Current 6-digit code required."})
+        if ADMIN_2FA_PATH.exists():
+            ADMIN_2FA_PATH.unlink()
+        log_local_audit("2fa_disabled", "Disabled local TOTP 2FA", self.client_address[0] if self.client_address else "")
+        return self._send_json(200, {"ok": True, "totpEnabled": False})
+
+    def _verify_google_id_token(self, credential: str) -> tuple[dict | None, str | None]:
+        import urllib.request
+        from urllib.parse import quote
+        cid = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+        if not cid:
+            return None, "Google Sign-In is not configured yet (set GOOGLE_CLIENT_ID)."
+        if not credential:
+            return None, "Missing Google credential."
+        try:
+            url = f"https://oauth2.googleapis.com/tokeninfo?id_token={quote(credential)}"
+            with urllib.request.urlopen(url, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            return None, "Could not verify Google token right now."
+        if data.get("aud") != cid or str(data.get("email_verified")).lower() != "true":
+            return None, "Invalid Google sign-in token."
+        return data, None
+
+    def _issue_player_cookie(self, username: str) -> str:
+        raw_token = secrets.token_urlsafe(32)
+        th = token_hash(raw_token)
+        with LOCK:
+            sessions = load_active_sessions()
+            sessions[th] = {"username": username, "expiresAt": int(time.time()) + SESSION_TTL_SEC}
+            write_json_atomic(SESSIONS_PATH, {"sessions": sessions})
+        return f"{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SEC}"
+
+    def _handle_google_auth(self):
+        try:
+            body = self._read_json_body()
+        except Exception:
+            return self._send_json(400, {"error": "Invalid JSON body"})
+        gdata, err = self._verify_google_id_token(str(body.get("credential", "")).strip())
+        if err or not gdata:
+            code = 503 if "not configured" in (err or "") else 401
+            return self._send_json(code, {"error": err or "Invalid Google token."})
+
+        sub = str(gdata.get("sub", ""))
+        g_email = str(gdata.get("email", "")).strip()[:120]
+        raw_suggest = str(gdata.get("name") or (g_email.split("@")[0] if g_email else "") or "Player").strip()[:32]
+        mode = str(body.get("mode", "")).strip().lower()
+        now_ts = int(time.time())
+        created = False
+
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            users = users_data.get("users", [])
+            matched = next((u for u in users if u.get("googleSub") and u.get("googleSub") == sub), None)
+            email_conflict = (
+                next(
+                    (
+                        u
+                        for u in users
+                        if g_email
+                        and (u.get("googleEmail") or "").casefold() == g_email.casefold()
+                        and u.get("googleSub")
+                        and u.get("googleSub") != sub
+                    ),
+                    None,
+                )
+                if matched is None
+                else None
+            )
+            if email_conflict is not None:
+                return self._send_json(
+                    409,
+                    {
+                        "error": f"The Google email {g_email} is already linked to another player account. Please sign in with your existing nickname & password or use a different Google account.",
+                        "code": "EMAIL_ALREADY_LINKED",
+                    },
+                )
+
+            if matched is not None:
+                if matched.get("role") == "admin":
+                    return self._send_json(403, {"error": "Invalid nickname or password."})
+                matched["lastLoginAt"] = now_ts
+                matched["loginCount"] = int(matched.get("loginCount", 0)) + 1
+                if g_email:
+                    matched["googleEmail"] = g_email
+                write_json_atomic(USERS_PATH, users_data)
+            elif mode == "link":
+                link_nick = str(body.get("linkUsername", "")).strip()
+                link_pw = str(body.get("linkPassword", ""))
+                if not link_nick:
+                    return self._send_json(400, {"error": "Enter your existing nickname to link your Google account."})
+                if link_nick.casefold() in RESERVED_USERNAMES:
+                    return self._send_json(403, {"error": "Invalid nickname or password."})
+                used_default = link_pw == ""
+                if used_default:
+                    link_pw = "1234"
+                target = next((u for u in users if u.get("username", "").casefold() == link_nick.casefold()), None)
+                if not target or target.get("role") == "admin":
+                    return self._send_json(
+                        404,
+                        {"error": f'No existing player found named "{link_nick}". Switch to "New Player" to create it!', "code": "NICK_NOT_FOUND"},
+                    )
+                if not verify_password(link_pw, target["salt"], target["hash"]):
+                    msg = (
+                        f'Wrong password for "{target["username"]}". (Default password 1234 didn\'t match — enter the password you used.)'
+                        if used_default
+                        else f'Wrong password for "{target["username"]}".'
+                    )
+                    return self._send_json(401, {"error": msg})
+                if target.get("googleSub") and target.get("googleSub") != sub:
+                    hint = f" ({mask_email(target.get('googleEmail', ''))})" if target.get("googleEmail") else ""
+                    return self._send_json(
+                        409,
+                        {"error": f'"{target["username"]}" is already linked to a different Google account{hint}. Sign in with that Google account instead.', "code": "NICK_LINKED_OTHER"},
+                    )
+                target["googleSub"] = sub
+                if g_email:
+                    target["googleEmail"] = g_email
+                target["lastLoginAt"] = now_ts
+                target["loginCount"] = int(target.get("loginCount", 0)) + 1
+                matched = target
+                write_json_atomic(USERS_PATH, users_data)
+            elif mode == "create":
+                chosen = str(body.get("nickname", "")).strip()[:32]
+                if not chosen:
+                    return self._send_json(400, {"error": "Please choose a nickname to play!"})
+                if chosen.casefold() in RESERVED_USERNAMES:
+                    return self._send_json(403, {"error": "That nickname is not available. Please pick another!"})
+                if any(u.get("username", "").casefold() == chosen.casefold() for u in users):
+                    return self._send_json(
+                        409,
+                        {
+                            "error": f'The nickname "{chosen}" already exists! If it\'s yours, switch to "Have a Nickname?" to link {g_email or "your Google account"} and keep all your progress.',
+                            "code": "NICK_TAKEN",
+                        },
+                    )
+                salt_hex, hash_hex = hash_password(secrets.token_hex(24))
+                matched = {
+                    "username": chosen,
+                    "accountId": secrets.token_hex(8),
+                    "role": "player",
+                    "googleSub": sub,
+                    "googleEmail": g_email,
+                    "salt": salt_hex,
+                    "hash": hash_hex,
+                    "bestScore": 0,
+                    "loginCount": 1,
+                    "totalPlays": 0,
+                    "playsByDay": {},
+                    "levelsCompleted": 0,
+                    "highestLevel": 0,
+                    "createdAt": now_ts,
+                    "lastLoginAt": now_ts,
+                    "lastPlayedAt": None,
+                }
+                users.append(matched)
+                users_data["users"] = users
+                write_json_atomic(USERS_PATH, users_data)
+                created = True
+            else:
+                exact_match = any(
+                    u.get("role", "player") != "admin"
+                    and not u.get("googleSub")
+                    and u.get("username", "").casefold() == raw_suggest.casefold()
+                    for u in users
+                )
+                return self._send_json(
+                    200,
+                    {
+                        "needsSetup": True,
+                        "suggestedName": raw_suggest,
+                        "googleEmail": g_email,
+                        "suggestLink": exact_match,
+                        "message": (
+                            f'No account is linked to {g_email or "this Google account"} yet — and a player named "{raw_suggest}" already exists! If that\'s you, switch to "Have a Nickname?" to link your progress.'
+                            if exact_match
+                            else f'No Goon Shooter account is linked to {g_email or "this Google account"} yet. Pick a nickname to start fresh, or choose "Have a Nickname?" to link an existing account.'
+                        ),
+                    },
+                )
+
+        cookie_hdr = self._issue_player_cookie(matched["username"])
+        return self._send_json(
+            200,
+            {
+                "user": {
+                    "username": matched["username"],
+                    "role": "player",
+                    "accountId": matched.get("accountId") or str(matched.get("createdAt", "")),
+                    "bestScore": int(matched.get("bestScore", 0)),
+                    "avatar": matched.get("avatar"),
+                    "customFace": matched.get("customFace"),
+                    "customFaceScale": float(matched.get("customFaceScale", 1.05) or 1.05),
+                    "highestLevel": int(matched.get("highestLevel", 0)),
+                    "levelsCompleted": int(matched.get("levelsCompleted", 0)),
+                    "progress": matched.get("progress"),
+                    "googleLinked": True,
+                    "googleEmail": matched.get("googleEmail") or g_email,
+                },
+                "created": created,
+                "linked": True,
+            },
+            extra_headers=[("Set-Cookie", cookie_hdr)],
+        )
+
+    def _handle_link_google(self):
+        me = self._get_current_user()
+        if not me:
+            return self._send_json(401, {"error": "Login required"})
+        try:
+            body = self._read_json_body()
+        except Exception:
+            return self._send_json(400, {"error": "Invalid JSON body"})
+        gdata, err = self._verify_google_id_token(str(body.get("credential", "")).strip())
+        if err or not gdata:
+            code = 503 if "not configured" in (err or "") else 401
+            return self._send_json(code, {"error": err or "Invalid Google token."})
+
+        sub = str(gdata.get("sub", ""))
+        g_email = str(gdata.get("email", "")).strip()[:120]
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            users = users_data.get("users", [])
+            target = next((u for u in users if u.get("username", "").casefold() == me["username"].casefold()), None)
+            if not target:
+                return self._send_json(404, {"error": "Account not found."})
+            if target.get("role") == "admin":
+                return self._send_json(403, {"error": "This account cannot be linked to Google."})
+            conflict = next(
+                (u for u in users if u.get("googleSub") == sub and u.get("username", "").casefold() != target["username"].casefold()),
+                None,
+            )
+            if conflict:
+                return self._send_json(
+                    409,
+                    {
+                        "error": f'This Google email ({g_email or "account"}) is already linked to "{conflict["username"]}". Sign in with Google on /login to use that account, or pick a different Google email.',
+                        "code": "EMAIL_ALREADY_LINKED",
+                    },
+                )
+            target["googleSub"] = sub
+            if g_email:
+                target["googleEmail"] = g_email
+            write_json_atomic(USERS_PATH, users_data)
+        return self._send_json(200, {"ok": True, "googleLinked": True, "googleEmail": g_email})
 
     def _handle_login(self):
         """
@@ -432,7 +1342,11 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
 
         username = str(body.get("username", "")).strip()
         raw_password = str(body.get("password", ""))
-        require_admin = bool(body.get("requireAdmin", False))
+        if bool(body.get("requireAdmin", False)):
+            return self._send_json(403, {"error": "Invalid nickname or password."})
+        if username.casefold() in RESERVED_USERNAMES:
+            return self._send_json(403, {"error": "Invalid nickname or password."})
+        require_admin = False
 
         if not username:
             return self._send_json(400, {"error": "Nickname is required!"})
@@ -516,6 +1430,8 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             "accountId": matched.get("accountId") or str(matched.get("createdAt", "")),
             "bestScore": int(matched.get("bestScore", 0)),
             "avatar": matched.get("avatar"),
+            "customFace": matched.get("customFace"),
+            "customFaceScale": float(matched.get("customFaceScale", 1.05) or 1.05),
             "highestLevel": int(matched.get("highestLevel", 0)),
             "levelsCompleted": int(matched.get("levelsCompleted", 0)),
             "progress": matched.get("progress"),
@@ -540,8 +1456,8 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         except Exception:
             return self._send_json(400, {"error": "Invalid JSON body"})
         data_url = str(body.get("dataUrl") or "")
-        if data_url and (not data_url.startswith("data:image/") or len(data_url) > 420 * 1024):
-            return self._send_json(400, {"error": "Invalid or oversized profile image (keep under 300 KB)."})
+        if data_url and (not is_safe_image_data_url(data_url) or len(data_url) > 420 * 1024):
+            return self._send_json(400, {"error": "Only PNG, JPEG, or WebP profile images under 300 KB are allowed."})
         with LOCK:
             users_data = read_json(USERS_PATH, {"users": []})
             for u in users_data.get("users", []):
@@ -678,7 +1594,6 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
 
                         u["levelsCompleted"] = int(u.get("levelsCompleted", 0)) + 1
                         u["highestLevel"] = max(int(u.get("highestLevel", 0)), lvl)
-                        u["totalStars"] = int(u.get("totalStars", 0)) + stars
                         # Track best stars per level so replaying a level upgrades rather than farms infinitely
                         stars_map = u.get("levelStars")
                         if not isinstance(stars_map, dict):
@@ -686,6 +1601,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                         lk = str(lvl)
                         stars_map[lk] = max(int(stars_map.get(lk, 0)), stars)
                         u["levelStars"] = stars_map
+                        u["totalStars"] = sum(int(v or 0) for v in stars_map.values())
                         if lvl_shots > 0:
                             u["lbHits"] = int(u.get("lbHits", 0)) + lvl_hits
                             u["lbShots"] = int(u.get("lbShots", 0)) + lvl_shots
@@ -947,6 +1863,12 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         )
 
     def _handle_leaderboard(self):
+        from urllib.parse import parse_qs
+        qs = parse_qs(urlparse(self.path).query)
+        try:
+            limit = max(10, min(50, int((qs.get("limit") or ["10"])[0])))
+        except Exception:
+            limit = 10
         me = self._get_current_user()
         me_cf = me["username"].casefold() if me else ""
         ann_path = DATA_DIR / "announcements.json"
@@ -1024,7 +1946,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         return self._send_json(
             200,
             {
-                "leaderboard": ranked[:10],
+                "leaderboard": ranked[:limit],
                 "totalRanked": len(ranked),
                 "myEntry": my_entry,
                 "announcements": list(reversed(anns)),
@@ -1160,17 +2082,64 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
     def _handle_admin_export(self):
         if not self._require_admin():
             return
+        from urllib.parse import parse_qs
+        all_sections = ["users", "config", "audio", "siteContent", "siteMedia", "feedbacks", "notifications", "audit"]
+        qs = parse_qs(urlparse(self.path).query)
+        inc_raw = (qs.get("include") or [""])[0].strip()
+        requested = [s.strip() for s in inc_raw.split(",") if s.strip() in all_sections] if inc_raw else all_sections
+        inc_set = set(requested or all_sections)
+        out = {"backupVersion": 2, "exportedAt": int(time.time()), "included": list(inc_set)}
         with LOCK:
-            users_data = read_json(USERS_PATH, {"users": []})
-            cfg = read_json(CONFIG_PATH, dict(DEFAULT_CONFIG))
-        return self._send_json(
-            200,
-            {
-                "exportedAt": int(time.time()),
-                "config": cfg,
-                "users": users_data.get("users", []),
-            },
-        )
+            if "config" in inc_set:
+                out["config"] = read_json(CONFIG_PATH, dict(DEFAULT_CONFIG))
+            if "users" in inc_set:
+                users_data = read_json(USERS_PATH, {"users": []})
+                out["users"] = users_data.get("users", [])
+            if "audio" in inc_set:
+                clips = {}
+                for cat in ALLOWED_AUDIO_CATEGORIES:
+                    cat_dir = UPLOADS_DIR / cat
+                    if cat_dir.exists():
+                        for fp in cat_dir.iterdir():
+                            if fp.is_file() and fp.suffix.lower() in ALLOWED_AUDIO_EXTS:
+                                mime = mimetypes.guess_type(fp.name)[0] or "audio/mpeg"
+                                b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
+                                clips[f"{cat}/{fp.name}"] = {"category": cat, "region": "default", "name": fp.name, "dataUrl": f"data:{mime};base64,{b64}", "addedAt": int(fp.stat().st_mtime * 1000)}
+                if STATE_AUDIO_DIR.exists():
+                    for reg_dir in STATE_AUDIO_DIR.iterdir():
+                        if not reg_dir.is_dir():
+                            continue
+                        for cat in ALLOWED_AUDIO_CATEGORIES:
+                            cdir = reg_dir / cat
+                            if cdir.exists():
+                                for fp in cdir.iterdir():
+                                    if fp.is_file() and fp.suffix.lower() in ALLOWED_AUDIO_EXTS:
+                                        mime = mimetypes.guess_type(fp.name)[0] or "audio/mpeg"
+                                        b64 = base64.b64encode(fp.read_bytes()).decode("ascii")
+                                        clips[f"state:{reg_dir.name}/{cat}/{fp.name}"] = {"category": cat, "region": reg_dir.name, "name": fp.name, "dataUrl": f"data:{mime};base64,{b64}", "addedAt": int(fp.stat().st_mtime * 1000)}
+                out["audio"] = {"clips": clips}
+            if "siteContent" in inc_set:
+                out["siteContent"] = read_json(SITE_CONTENT_PATH, {"content": {}, "updatedAt": None})
+            if "siteMedia" in inc_set:
+                media = {}
+                if MEDIA_DIR.exists():
+                    for slot in ALLOWED_MEDIA_SLOTS:
+                        mp = MEDIA_DIR / f"{slot}.json"
+                        if mp.exists():
+                            rec = read_json(mp, {})
+                            if isinstance(rec.get("dataUrl"), str):
+                                media[slot] = rec["dataUrl"]
+                out["siteMedia"] = media
+            if "feedbacks" in inc_set:
+                fb = read_json(FEEDBACKS_PATH, {"feedbacks": []})
+                out["feedbacks"] = fb.get("feedbacks", []) if isinstance(fb, dict) else []
+            if "notifications" in inc_set:
+                ann = read_json(DATA_DIR / "announcements.json", {"announcements": []})
+                out["notifications"] = ann.get("announcements", []) if isinstance(ann, dict) else []
+            if "audit" in inc_set:
+                aud = read_json(ADMIN_AUDIT_PATH, {"entries": []})
+                out["audit"] = aud.get("entries", []) if isinstance(aud, dict) else []
+        return self._send_json(200, out)
 
     def _handle_admin_import(self):
         if not self._require_admin():
@@ -1180,9 +2149,20 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         except Exception:
             return self._send_json(400, {"error": "Invalid JSON backup"})
 
-        merged_users = 0
+        sec_filter = set(str(s).strip() for s in body["sections"]) if isinstance(body.get("sections"), list) and body["sections"] else None
+        want = lambda k: (sec_filter is None or k in sec_filter)
+        summary = {
+            "mergedUsers": 0,
+            "configUpdated": False,
+            "importedAudio": 0,
+            "siteContentUpdated": False,
+            "importedMedia": 0,
+            "importedFeedbacks": 0,
+            "importedNotifications": 0,
+            "importedAudit": 0,
+        }
         with LOCK:
-            if isinstance(body.get("users"), list):
+            if want("users") and isinstance(body.get("users"), list):
                 users_data = read_json(USERS_PATH, {"users": []})
                 existing = users_data.get("users", [])
                 by_name = {u.get("username", "").casefold(): u for u in existing}
@@ -1193,8 +2173,13 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                     if not uname or not incoming.get("salt") or not incoming.get("hash"):
                         continue
                     key = uname.casefold()
+                    if key in RESERVED_USERNAMES or incoming.get("role", "player") == "admin":
+                        continue
+                    if isinstance(incoming.get("avatar"), str) and incoming["avatar"].startswith("data:") and not is_safe_image_data_url(incoming["avatar"]):
+                        incoming.pop("avatar", None)
+                    if isinstance(incoming.get("customFace"), str) and incoming["customFace"].startswith("data:") and not is_safe_image_data_url(incoming["customFace"]):
+                        incoming.pop("customFace", None)
                     if key in by_name:
-                        # Non-destructive merge: keep higher stats/levels
                         cur = by_name[key]
                         if cur.get("role") == "admin":
                             continue
@@ -1202,7 +2187,6 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                         cur["levelsCompleted"] = max(int(cur.get("levelsCompleted", 0)), int(incoming.get("levelsCompleted", 0)))
                         cur["highestLevel"] = max(int(cur.get("highestLevel", 0)), int(incoming.get("highestLevel", 0)))
                         cur["totalPlays"] = max(int(cur.get("totalPlays", 0)), int(incoming.get("totalPlays", 0)))
-                        cur["totalStars"] = max(int(cur.get("totalStars", 0)), int(incoming.get("totalStars", 0)))
                         cur["careerHits"] = max(int(cur.get("careerHits", 0)), int(incoming.get("careerHits", 0)))
                         cur["careerShots"] = max(int(cur.get("careerShots", 0)), int(incoming.get("careerShots", 0)))
                         cur["lbHits"] = max(int(cur.get("lbHits", 0)), int(incoming.get("lbHits", 0)))
@@ -1219,6 +2203,9 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                                 except (TypeError, ValueError):
                                     pass
                             cur["levelStars"] = stars_map
+                            cur["totalStars"] = sum(int(v or 0) for v in stars_map.values())
+                        else:
+                            cur["totalStars"] = max(int(cur.get("totalStars", 0)), int(incoming.get("totalStars", 0)))
                         if isinstance(incoming.get("attemptHistory"), list):
                             cur_hist = cur.get("attemptHistory") if isinstance(cur.get("attemptHistory"), list) else []
                             seen_ids = {h.get("id") for h in cur_hist if isinstance(h, dict) and h.get("id")}
@@ -1248,20 +2235,131 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                     else:
                         existing.append(incoming)
                         by_name[key] = incoming
-                    merged_users += 1
+                    summary["mergedUsers"] += 1
                 users_data["users"] = existing
                 write_json_atomic(USERS_PATH, users_data)
 
-            if isinstance(body.get("config"), dict):
+            if want("config") and isinstance(body.get("config"), dict):
                 cfg = read_json(CONFIG_PATH, dict(DEFAULT_CONFIG))
                 inc = body["config"]
                 if isinstance(inc.get("levels"), list) and inc["levels"]:
                     cfg["levels"] = inc["levels"]
                 if "defaultTargetIncrement" in inc:
                     cfg["defaultTargetIncrement"] = max(1, min(25, int(inc["defaultTargetIncrement"])))
+                if "faceScale" in inc:
+                    try:
+                        cfg["faceScale"] = max(0.5, min(2.0, float(inc["faceScale"])))
+                    except (TypeError, ValueError):
+                        pass
                 write_json_atomic(CONFIG_PATH, cfg)
+                summary["configUpdated"] = True
 
-        return self._send_json(200, {"ok": True, "mergedUsers": merged_users})
+            if want("audio") and isinstance(body.get("audio"), dict) and isinstance(body["audio"].get("clips"), dict):
+                key_re = re.compile(r"^(?:state:([a-z0-9_-]+)/)?(buzz|hit|miss|shoot)/([a-zA-Z0-9._-]+)$")
+                for akey, rec in body["audio"]["clips"].items():
+                    m = key_re.match(str(akey))
+                    if not m or ".." in str(akey) or not isinstance(rec, dict):
+                        continue
+                    durl = str(rec.get("dataUrl") or "")
+                    if not durl.lower().startswith("data:audio/") or ";base64," not in durl or len(durl) > 1_600_000:
+                        continue
+                    reg, cat, fname = m.group(1), m.group(2), m.group(3)
+                    if Path(fname).suffix.lower() not in ALLOWED_AUDIO_EXTS:
+                        continue
+                    try:
+                        raw = base64.b64decode(durl.split(",", 1)[1], validate=True)
+                    except Exception:
+                        continue
+                    dest = (STATE_AUDIO_DIR / reg / cat / fname) if reg else (UPLOADS_DIR / cat / fname)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(raw)
+                    summary["importedAudio"] += 1
+
+            if want("siteContent") and isinstance(body.get("siteContent"), dict):
+                inc_c = body["siteContent"].get("content") if isinstance(body["siteContent"].get("content"), dict) else body["siteContent"]
+                allowed_pages = ("home", "howToPlay", "privacy", "terms", "leaderboard", "login", "notFound", "maintenance", "ageGate", "branding")
+                saved = read_json(SITE_CONTENT_PATH, {})
+                merged = dict(saved.get("content")) if isinstance(saved.get("content"), dict) else {}
+                for pk in allowed_pages:
+                    if isinstance(inc_c.get(pk), dict):
+                        merged[pk] = inc_c[pk]
+                        summary["siteContentUpdated"] = True
+                if summary["siteContentUpdated"]:
+                    write_json_atomic(SITE_CONTENT_PATH, {"content": merged, "updatedAt": int(time.time())})
+
+            if want("siteMedia") and isinstance(body.get("siteMedia"), dict):
+                MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+                saved = read_json(SITE_CONTENT_PATH, {})
+                all_c = dict(saved.get("content")) if isinstance(saved.get("content"), dict) else {}
+                branding = dict(all_c.get("branding")) if isinstance(all_c.get("branding"), dict) else {}
+                ver = int(time.time() * 1000)
+                for slot, durl in body["siteMedia"].items():
+                    if slot not in ALLOWED_MEDIA_SLOTS or not isinstance(durl, str):
+                        continue
+                    if not durl.startswith("data:") or ";base64," not in durl or len(durl) > 1_400_000:
+                        continue
+                    mime = durl.split(";", 1)[0][5:].strip().lower()
+                    if mime not in SAFE_IMAGE_MIMES:
+                        continue
+                    write_json_atomic(MEDIA_DIR / f"{slot}.json", {"dataUrl": durl, "updatedAt": ver})
+                    branding[slot] = f"/api/media/{slot}?v={ver}"
+                    summary["importedMedia"] += 1
+                if summary["importedMedia"] > 0:
+                    all_c["branding"] = branding
+                    write_json_atomic(SITE_CONTENT_PATH, {"content": all_c, "updatedAt": int(ver / 1000)})
+
+            if want("feedbacks") and isinstance(body.get("feedbacks"), list):
+                fb_data = read_json(FEEDBACKS_PATH, {"feedbacks": []})
+                cur = fb_data.get("feedbacks") if isinstance(fb_data.get("feedbacks"), list) else []
+                seen = {str(x.get("id")) for x in cur if isinstance(x, dict) and x.get("id")}
+                for fb in body["feedbacks"]:
+                    if not isinstance(fb, dict) or not fb.get("message"):
+                        continue
+                    fid = str(fb.get("id") or f"fb-{int(time.time())}-{secrets.token_hex(3)}")[:64]
+                    if fid in seen:
+                        continue
+                    seen.add(fid)
+                    raw_cat = str(fb.get("category") or "message").lower()
+                    cur.append({"id": fid, "username": str(fb.get("username") or "Player")[:48], "category": raw_cat if raw_cat in ALLOWED_FEEDBACK_CATEGORIES else "message", "message": str(fb["message"])[:1000], "level": max(1, min(999, int(fb.get("level", 1) or 1))), "at": int(fb.get("at") or time.time())})
+                    summary["importedFeedbacks"] += 1
+                cur.sort(key=lambda x: int(x.get("at", 0) or 0))
+                write_json_atomic(FEEDBACKS_PATH, {"feedbacks": cur[-MAX_FEEDBACKS:]})
+
+            if want("notifications") and isinstance(body.get("notifications"), list):
+                ann_path = DATA_DIR / "announcements.json"
+                ann_data = read_json(ann_path, {"announcements": []})
+                cur = ann_data.get("announcements") if isinstance(ann_data.get("announcements"), list) else []
+                seen = {str(x.get("id")) for x in cur if isinstance(x, dict) and x.get("id")}
+                for n in body["notifications"]:
+                    if not isinstance(n, dict) or not n.get("message"):
+                        continue
+                    nid = str(n.get("id") or f"ann-{int(time.time())}-{secrets.token_hex(3)}")[:64]
+                    if nid in seen:
+                        continue
+                    seen.add(nid)
+                    cur.append({"id": nid, "type": str(n.get("type") or "admin")[:24], "message": str(n["message"])[:500], "at": int(n.get("at") or time.time())})
+                    summary["importedNotifications"] += 1
+                cur.sort(key=lambda x: int(x.get("at", 0) or 0))
+                write_json_atomic(ann_path, {"announcements": cur[-7:]})
+
+            if want("audit") and isinstance(body.get("audit"), list):
+                aud_data = read_json(ADMIN_AUDIT_PATH, {"entries": []})
+                cur = aud_data.get("entries") if isinstance(aud_data.get("entries"), list) else []
+                sig = lambda x: f"{x.get('at',0)}|{x.get('action','')}|{x.get('detail','')}"
+                seen = {sig(x) for x in cur if isinstance(x, dict)}
+                for a in body["audit"]:
+                    if not isinstance(a, dict) or not a.get("action"):
+                        continue
+                    entry = {"at": int(a.get("at") or time.time()), "action": str(a["action"])[:48], "detail": str(a.get("detail") or "")[:240], "ip": str(a.get("ip") or "")[:64]}
+                    if sig(entry) in seen:
+                        continue
+                    seen.add(sig(entry))
+                    cur.append(entry)
+                    summary["importedAudit"] += 1
+                cur.sort(key=lambda x: int(x.get("at", 0) or 0))
+                write_json_atomic(ADMIN_AUDIT_PATH, {"entries": cur[-100:]})
+
+        return self._send_json(200, {"ok": True, **summary})
 
     def _handle_admin_list_users(self):
         if not self._require_admin():
@@ -1276,6 +2374,16 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 pbd = u.get("playsByDay") if isinstance(u.get("playsByDay"), dict) else {}
                 plays_today = int(pbd.get(today, 0))
                 levels_done = int(u.get("levelsCompleted", 0))
+                prog = u.get("progress") if isinstance(u.get("progress"), dict) else {}
+                hits = int(u.get("lbHits") or u.get("careerHits") or 0)
+                shots = int(u.get("lbShots") or u.get("careerShots") or 0)
+                accuracy = min(100, round((hits / shots) * 100)) if shots > 0 else 0
+                stars_map = u.get("levelStars") if isinstance(u.get("levelStars"), dict) else None
+                total_stars = (
+                    sum(int(v or 0) for v in stars_map.values())
+                    if stars_map is not None
+                    else int(u.get("totalStars", 0))
+                )
                 plays_today_total += plays_today
                 levels_completed_total += levels_done
                 safe_users.append(
@@ -1291,8 +2399,14 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                         "totalPlays": int(u.get("totalPlays", 0)),
                         "levelsCompleted": levels_done,
                         "highestLevel": int(u.get("highestLevel", 0)),
-                        "currentLevel": int((u.get("progress") or {}).get("level", 1)),
+                        "currentLevel": int(prog.get("level", 1)),
                         "bestScore": int(u.get("bestScore", 0)),
+                        "totalStars": total_stars,
+                        "accuracy": accuracy,
+                        "location": u.get("location") if isinstance(u.get("location"), dict) else None,
+                        "googleLinked": bool(u.get("googleSub")),
+                        "hasAvatar": bool(u.get("avatar")),
+                        "hasCustomFace": bool(u.get("hasCustomFace") or u.get("customFace")),
                     }
                 )
 
@@ -1309,6 +2423,27 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 "users": safe_users,
             },
         )
+
+    def _handle_admin_delete_user_avatar(self, raw_username: str):
+        if not self._require_admin():
+            return
+        username = unquote(raw_username).strip()
+        if not username:
+            return self._send_json(400, {"error": "Username is required"})
+        target_cf = username.casefold()
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            found = None
+            for u in users_data.get("users", []):
+                if u.get("username", "").casefold() == target_cf:
+                    found = u
+                    break
+            if not found:
+                return self._send_json(404, {"error": "User not found"})
+            found["avatar"] = None
+            write_json_atomic(USERS_PATH, users_data)
+        log_local_audit("avatar_remove", found["username"], self.client_address[0] if self.client_address else "")
+        return self._send_json(200, {"ok": True, "removedAvatarFor": found["username"]})
 
     def _handle_admin_delete_user(self, raw_username: str):
         if not self._require_admin():
@@ -1448,6 +2583,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
 
         raw_name = str(body.get("filename", "")).strip()
         data_b64 = str(body.get("dataBase64", "")).strip()
+        region = normalize_region_code(body.get("region", "default"))
         if not raw_name or not data_b64:
             return self._send_json(400, {"error": "filename and dataBase64 are required"})
 
@@ -1467,7 +2603,12 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         if len(blob) == 0 or len(blob) > MAX_UPLOAD_BYTES:
             return self._send_json(400, {"error": "File is empty or exceeds 18 MB limit"})
 
-        target_dir = (AUDIO_DIR / category).resolve()
+        if region == "default":
+            target_dir = (AUDIO_DIR / category).resolve()
+            rel_url = f"audio/{category}/{safe_name}"
+        else:
+            target_dir = (STATE_AUDIO_DIR / region / category).resolve()
+            rel_url = f"data/audio_states/{region}/{category}/{safe_name}"
         target_path = (target_dir / safe_name).resolve()
         if target_dir not in target_path.parents:
             return self._send_json(400, {"error": "Invalid filename"})
@@ -1475,16 +2616,112 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         with LOCK:
             target_dir.mkdir(parents=True, exist_ok=True)
             target_path.write_bytes(blob)
-            manifest = sync_manifest()
+            cfg = read_json(CONFIG_PATH, dict(DEFAULT_CONFIG))
+            if region != "default":
+                st_list = set(cfg.get("audioStates") or [])
+                st_list.add(region)
+                cfg["audioStates"] = sorted(st_list)
+                write_json_atomic(CONFIG_PATH, cfg)
+            audio = build_audio_payload("default", cfg)
 
         return self._send_json(
             200,
             {
                 "ok": True,
-                "file": f"audio/{category}/{safe_name}",
-                "audio": manifest,
+                "file": rel_url,
+                "audio": audio,
             },
         )
+
+    def _handle_save_audio_state(self):
+        if not self._require_admin():
+            return
+        try:
+            body = self._read_json_body()
+        except Exception:
+            return self._send_json(400, {"error": "Invalid JSON body"})
+        code = normalize_region_code(body.get("code") or body.get("region") or "")
+        if not code or code == "default":
+            return self._send_json(400, {"error": "Valid region/state is required"})
+        label = str(body.get("label") or code).strip()[:48]
+        with LOCK:
+            cfg = read_json(CONFIG_PATH, dict(DEFAULT_CONFIG))
+            st_list = set(normalize_region_code(x) for x in (cfg.get("audioStates") or []))
+            st_list.add(code)
+            cfg["audioStates"] = sorted(x for x in st_list if x and x != "default")
+            labels = cfg.get("audioStateLabels") if isinstance(cfg.get("audioStateLabels"), dict) else {}
+            labels[code] = label
+            cfg["audioStateLabels"] = labels
+            write_json_atomic(CONFIG_PATH, cfg)
+            audio = build_audio_payload("default", cfg)
+        return self._send_json(200, {"ok": True, "code": code, "label": label, "config": cfg, "audio": audio})
+
+    def _handle_delete_audio_state(self, raw_code: str):
+        if not self._require_admin():
+            return
+        code = normalize_region_code(raw_code)
+        if not code or code == "default":
+            return self._send_json(400, {"error": "Cannot delete Default audio pack"})
+        import shutil
+        removed_clips = 0
+        with LOCK:
+            reg_dir = (STATE_AUDIO_DIR / code).resolve()
+            if STATE_AUDIO_DIR.resolve() in reg_dir.parents and reg_dir.exists():
+                for f in reg_dir.rglob("*"):
+                    if f.is_file():
+                        removed_clips += 1
+                shutil.rmtree(reg_dir, ignore_errors=True)
+            cfg = read_json(CONFIG_PATH, dict(DEFAULT_CONFIG))
+            cfg["audioStates"] = [
+                normalize_region_code(x)
+                for x in (cfg.get("audioStates") or [])
+                if normalize_region_code(x) not in ("default", code)
+            ]
+            labels = cfg.get("audioStateLabels") if isinstance(cfg.get("audioStateLabels"), dict) else {}
+            labels.pop(code, None)
+            cfg["audioStateLabels"] = labels
+            write_json_atomic(CONFIG_PATH, cfg)
+            audio = build_audio_payload("default", cfg)
+        return self._send_json(200, {"ok": True, "removed": code, "removedClips": removed_clips, "config": cfg, "audio": audio})
+
+    def _handle_audio_default_toggle(self):
+        if not self._require_admin():
+            return
+        try:
+            body = self._read_json_body()
+        except Exception:
+            return self._send_json(400, {"error": "Invalid JSON body"})
+        target_path = str(body.get("path", "")).strip()
+        disabled = bool(body.get("disabled", False))
+        if not target_path:
+            return self._send_json(400, {"error": "Audio path required"})
+        with LOCK:
+            cfg = read_json(CONFIG_PATH, dict(DEFAULT_CONFIG))
+            dset = set(cfg.get("disabledDefaultAudio") or [])
+            if disabled:
+                dset.add(target_path)
+            else:
+                dset.discard(target_path)
+            cfg["disabledDefaultAudio"] = sorted(dset)
+            write_json_atomic(CONFIG_PATH, cfg)
+            audio = build_audio_payload("default", cfg)
+        return self._send_json(200, {"ok": True, "config": cfg, "audio": audio})
+
+    def _handle_state_audio_delete(self, raw_region: str, category: str, raw_filename: str):
+        if not self._require_admin():
+            return
+        reg = normalize_region_code(raw_region)
+        if reg == "default" or category not in ALLOWED_AUDIO_CATEGORIES:
+            return self._send_json(400, {"error": "Invalid state audio delete path"})
+        safe_name = Path(raw_filename).name
+        target_dir = (STATE_AUDIO_DIR / reg / category).resolve()
+        target_path = (target_dir / safe_name).resolve()
+        if target_dir not in target_path.parents or not target_path.is_file():
+            return self._send_json(404, {"error": "Audio file not found"})
+        with LOCK:
+            target_path.unlink()
+            audio = build_audio_payload("default")
+        return self._send_json(200, {"ok": True, "audio": audio})
 
     def _handle_audio_delete(self, category: str, raw_filename: str):
         if not self._require_admin():
@@ -1500,9 +2737,72 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
 
         with LOCK:
             target_path.unlink()
-            manifest = sync_manifest()
+            audio = build_audio_payload("default")
 
-        return self._send_json(200, {"ok": True, "audio": manifest})
+        return self._send_json(200, {"ok": True, "audio": audio})
+
+    def _handle_save_location(self):
+        user = self._get_current_user()
+        if not user:
+            return self._send_json(401, {"error": "Login required"})
+        try:
+            body = self._read_json_body()
+        except Exception:
+            return self._send_json(400, {"error": "Invalid JSON body"})
+        city = str(body.get("city", "")).strip()[:64]
+        region = str(body.get("region", "")).strip()[:64]
+        country = str(body.get("country", "")).strip()[:64]
+        if not (city or region or country):
+            return self._send_json(200, {"ok": False})
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            for u in users_data.get("users", []):
+                if u.get("username", "").casefold() == user["username"].casefold():
+                    u["location"] = {"city": city, "region": region, "country": country, "source": "ip-fallback", "updatedAt": int(time.time())}
+                    write_json_atomic(USERS_PATH, users_data)
+                    break
+        return self._send_json(200, {"ok": True})
+
+    def _handle_save_player_face(self):
+        user = self._get_current_user()
+        if not user:
+            return self._send_json(401, {"error": "Login required"})
+        try:
+            body = self._read_json_body()
+        except Exception:
+            return self._send_json(400, {"error": "Invalid JSON body"})
+        data_url = str(body.get("dataUrl", "")).strip()
+        if not is_safe_image_data_url(data_url):
+            return self._send_json(400, {"error": "Only PNG, JPEG, or WebP face images are allowed."})
+        if len(data_url) > 650 * 1024:
+            return self._send_json(400, {"error": "Face image too large (try lowering border or zoom)."})
+        try:
+            scale = max(0.5, min(2.0, float(body.get("faceScale", 1.05))))
+        except (ValueError, TypeError):
+            scale = 1.05
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            for u in users_data.get("users", []):
+                if u.get("username", "").casefold() == user["username"].casefold():
+                    u["customFace"] = data_url
+                    u["customFaceScale"] = scale
+                    write_json_atomic(USERS_PATH, users_data)
+                    break
+        return self._send_json(200, {"ok": True, "customFace": data_url, "customFaceScale": scale})
+
+    def _handle_delete_player_face(self):
+        user = self._get_current_user()
+        if not user:
+            return self._send_json(401, {"error": "Login required"})
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            for u in users_data.get("users", []):
+                if u.get("username", "").casefold() == user["username"].casefold():
+                    u["customFace"] = None
+                    u["customFaceScale"] = 1.05
+                    write_json_atomic(USERS_PATH, users_data)
+                    break
+        return self._send_json(200, {"ok": True, "customFace": None})
 
     def _handle_face_upload(self):
         if not self._require_admin():
@@ -1546,6 +2846,32 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
 
         return self._send_json(200, {"ok": True, "config": cfg})
 
+    def _handle_delete_own_account(self):
+        me = self._get_current_user()
+        if not me:
+            return self._send_json(401, {"error": "Login required"})
+        try:
+            body = self._read_json_body()
+        except Exception:
+            return self._send_json(400, {"error": "Invalid JSON body"})
+        if str(body.get("confirm", "")).strip().upper() != "DELETE":
+            return self._send_json(400, {"error": 'Please type "DELETE" to confirm account deletion.'})
+        if me.get("role") == "admin" or me["username"].casefold() in RESERVED_USERNAMES:
+            return self._send_json(403, {"error": "This account cannot be deleted."})
+        target_cf = me["username"].casefold()
+        with LOCK:
+            users_data = read_json(USERS_PATH, {"users": []})
+            before = len(users_data.get("users", []))
+            users_data["users"] = [u for u in users_data.get("users", []) if u.get("username", "").casefold() != target_cf]
+            if len(users_data["users"]) == before:
+                return self._send_json(404, {"error": "Account not found"})
+            write_json_atomic(USERS_PATH, users_data)
+            sessions = load_active_sessions()
+            kept = {k: v for k, v in sessions.items() if v.get("username", "").casefold() != target_cf}
+            write_json_atomic(SESSIONS_PATH, {"sessions": kept})
+        clear_cookie = f"{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+        return self._send_json(200, {"ok": True, "deleted": me["username"]}, extra_headers=[("Set-Cookie", clear_cookie)])
+
     def _handle_face_delete(self):
         if not self._require_admin():
             return
@@ -1566,6 +2892,7 @@ def main():
     init_storage()
     mimetypes.add_type("audio/mpeg", ".mp3")
     mimetypes.add_type("image/webp", ".webp")
+    mimetypes.add_type("application/manifest+json", ".webmanifest")
     server = ThreadingHTTPServer((host, port), GoonShooterHandler)
     print(f"Goon Shooter server listening on http://{host}:{port}")
     try:

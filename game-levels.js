@@ -124,47 +124,54 @@
     },
   ];
 
-  // Theme-unlocked streak superpowers (NO cooldowns! Earned on every 2-hit streak & stackable!)
+  // Power Hierarchy (1st = top tier, 4th = starter)
+  // Unlocks one-by-one from 3rd -> 2nd -> 1st (with 4th Zap available at Level 1):
+  //   4th: Zap   (L1)  -> 3rd: Flash (L6) -> 2nd: Coil (L11) -> 1st: Aim (L16)
+  // NO cooldowns! Earned on streak (3 hits on L1-10, 2 hits on L11+) & carried across levels (max 5 per type).
   const POWERS = {
-    slow: {
-      id: "slow",
-      key: "1",
-      label: "Coil",
-      name: "Good Knight Coil",
-      shortDesc: "Dynamic ultra slow-mo",
-      icon: "🌀",
-      unlockTheme: 1,
-      unlockLevel: 1, // Single power available in Theme 1 (Levels 1-5)
-    },
     magnet: {
       id: "magnet",
-      key: "2",
+      rank: 1,
+      key: "1",
       label: "Aim",
       name: "Odomos Homing Aim",
       shortDesc: "Bullet locks & follows target",
       icon: "🧲",
-      unlockTheme: 2,
-      unlockLevel: 6, // Unlocked in Theme 2 (Levels 6-10)
+      unlockTheme: 4,
+      unlockLevel: 16, // 1st (Top tier) — unlocked in Theme 4 (Levels 16-20)
+    },
+    slow: {
+      id: "slow",
+      rank: 2,
+      key: "2",
+      label: "Coil",
+      name: "Good Knight Coil",
+      shortDesc: "Dynamic ultra slow-mo",
+      icon: "🌀",
+      unlockTheme: 3,
+      unlockLevel: 11, // 2nd — unlocked in Theme 3 (Levels 11-15)
     },
     flash: {
       id: "flash",
+      rank: 3,
       key: "3",
       label: "Flash",
       name: "Emergency Flash",
       shortDesc: "Lights up Power Cut darkness",
       icon: "💡",
       unlockTheme: 2,
-      unlockLevel: 6, // Unlocked in Theme 2 (Levels 6-10)
+      unlockLevel: 6, // 3rd — unlocked in Theme 2 (Levels 6-10)
     },
     zap: {
       id: "zap",
+      rank: 4,
       key: "4",
       label: "Zap",
       name: "Electric Racket",
-      shortDesc: "Huge wide zap blast shot",
+      shortDesc: "Fast huge expanding zap blast",
       icon: "⚡",
-      unlockTheme: 3,
-      unlockLevel: 11, // Unlocked in Theme 3 (Levels 11-15)
+      unlockTheme: 1,
+      unlockLevel: 1, // 4th (Starter power) — available from Level 1
     },
   };
 
@@ -199,22 +206,22 @@
     { level: 4, name: "Midnight Maggi", target: 7, halfFlybySec: 0.64, waveAmp: 18, waveFreq: 3.3, pathStyle: "dive", variants: ["normal", "sprinter"], powerCut: false, fanGust: false, decoyChance: 0, strikes: 0, boss: false },
     { level: 5, name: "Pothan Swarm", target: 8, halfFlybySec: 0.62, waveAmp: 18, waveFreq: 3.2, pathStyle: "dive", variants: ["normal"], powerCut: false, fanGust: false, decoyChance: 0, strikes: 0, boss: true, bossDef: BOSS_DEFS[5], bossName: BOSS_DEFS[5].name },
 
-    // Theme 2: Monsoon Current-Cut (6-10) — THE DARKNESS + TORCH theme! (Unlocks Aim + Flash)
-    { level: 6, name: "KSEB Switched Off", target: 8, halfFlybySec: 0.61, waveAmp: 16, waveFreq: 3.2, pathStyle: "sine", variants: ["normal", "sprinter"], powerCut: true, fanGust: true, decoyChance: 0, strikes: 0, boss: false, unlockThemeBanner: "Theme 2: KSEB Blackout! Aim & Flash Unlocked!" },
+    // Theme 2: Monsoon Current-Cut (6-10) — THE DARKNESS + TORCH theme! (Unlocks #3 Flash)
+    { level: 6, name: "KSEB Switched Off", target: 8, halfFlybySec: 0.61, waveAmp: 16, waveFreq: 3.2, pathStyle: "sine", variants: ["normal", "sprinter"], powerCut: true, fanGust: true, decoyChance: 0, strikes: 0, boss: false, unlockThemeBanner: "Theme 2: KSEB Blackout! #3 Flash Unlocked!" },
     { level: 7, name: "Inverter Beeping", target: 8, halfFlybySec: 0.60, waveAmp: 16, waveFreq: 3.2, pathStyle: "dive", variants: ["normal", "fat"], powerCut: true, fanGust: false, decoyChance: 0, strikes: 0, boss: false },
     { level: 8, name: "Phone Torch On", target: 9, halfFlybySec: 0.59, waveAmp: 17, waveFreq: 3.4, pathStyle: "sine", variants: ["normal", "sprinter"], powerCut: true, fanGust: true, decoyChance: 0, strikes: 0, boss: false },
     { level: 9, name: "Thunder & Chaya", target: 9, halfFlybySec: 0.58, waveAmp: 18, waveFreq: 3.5, pathStyle: "dive", variants: ["normal", "sprinter", "fat"], powerCut: true, fanGust: true, decoyChance: 0, strikes: 0, boss: false },
     { level: 10, name: "Dracula Bat", target: 10, halfFlybySec: 0.57, waveAmp: 20, waveFreq: 3.6, pathStyle: "dive", variants: ["normal"], powerCut: true, fanGust: true, decoyChance: 0, strikes: 0, boss: true, bossDef: BOSS_DEFS[10], bossName: BOSS_DEFS[10].name },
 
-    // Theme 3: PG Late-Night Grind (11-15) — Bright RGB Neon + Fan Gusts + Decoy Buzz + Strikes
-    { level: 11, name: "Valo Lobby Lag", target: 10, halfFlybySec: 0.56, waveAmp: 18, waveFreq: 3.5, pathStyle: "sine", variants: ["normal", "sprinter"], powerCut: false, fanGust: false, decoyChance: 0.25, strikes: 5, boss: false, unlockThemeBanner: "Theme 3: Electric Racket Zap Unlocked!" },
+    // Theme 3: PG Late-Night Grind (11-15) — Bright RGB Neon + Fan Gusts + Decoy Buzz + Strikes (Unlocks #2 Coil)
+    { level: 11, name: "Valo Lobby Lag", target: 10, halfFlybySec: 0.56, waveAmp: 18, waveFreq: 3.5, pathStyle: "sine", variants: ["normal", "sprinter"], powerCut: false, fanGust: false, decoyChance: 0.25, strikes: 5, boss: false, unlockThemeBanner: "Theme 3: #2 Coil Slow-Mo Unlocked! (2-hit streaks now!)" },
     { level: 12, name: "BGMI Final Zone", target: 10, halfFlybySec: 0.55, waveAmp: 18, waveFreq: 3.6, pathStyle: "dive", variants: ["normal", "sprinter"], powerCut: false, fanGust: true, decoyChance: 0.25, strikes: 5, boss: false },
     { level: 13, name: "RGB Full Bright", target: 11, halfFlybySec: 0.54, waveAmp: 20, waveFreq: 3.6, pathStyle: "sine", variants: ["normal", "fat", "sprinter"], powerCut: false, fanGust: true, decoyChance: 0.2, strikes: 5, boss: false },
     { level: 14, name: "Zomato Delayed", target: 11, halfFlybySec: 0.53, waveAmp: 22, waveFreq: 4.0, pathStyle: "drunk", variants: ["normal", "sprinter", "fat"], powerCut: false, fanGust: true, decoyChance: 0.3, strikes: 5, boss: false },
     { level: 15, name: "Zombie Mosquito", target: 12, halfFlybySec: 0.52, waveAmp: 22, waveFreq: 3.9, pathStyle: "drunk", variants: ["normal"], powerCut: false, fanGust: true, decoyChance: 0.35, strikes: 6, boss: true, bossDef: BOSS_DEFS[15], bossName: BOSS_DEFS[15].name },
 
-    // Theme 4: Chaya Kada Rooftop (16-20) — Pitch-Black Window Light Only (Darkness on Lvl 20 Ghost Boss!)
-    { level: 16, name: "Strong Sulaimani", target: 12, halfFlybySec: 0.51, waveAmp: 20, waveFreq: 3.8, pathStyle: "dive", variants: ["normal", "sprinter"], powerCut: false, fanGust: true, decoyChance: 0.28, strikes: 5, boss: false },
+    // Theme 4: Chaya Kada Rooftop (16-20) — Pitch-Black Window Light Only (Unlocks #1 Aim)
+    { level: 16, name: "Strong Sulaimani", target: 12, halfFlybySec: 0.51, waveAmp: 20, waveFreq: 3.8, pathStyle: "dive", variants: ["normal", "sprinter"], powerCut: false, fanGust: true, decoyChance: 0.28, strikes: 5, boss: false, unlockThemeBanner: "Theme 4: #1 Homing Aim Unlocked!" },
     { level: 17, name: "Pazham Pori Run", target: 12, halfFlybySec: 0.50, waveAmp: 22, waveFreq: 4.0, pathStyle: "drunk", variants: ["sprinter", "fat", "normal"], powerCut: false, fanGust: true, decoyChance: 0.25, strikes: 5, boss: false },
     { level: 18, name: "Kattan & Gossip", target: 13, halfFlybySec: 0.49, waveAmp: 22, waveFreq: 4.1, pathStyle: "dive", variants: ["normal", "sprinter", "fat"], powerCut: false, fanGust: true, decoyChance: 0.35, strikes: 5, boss: false },
     { level: 19, name: "Streetlight Off", target: 13, halfFlybySec: 0.48, waveAmp: 23, waveFreq: 4.2, pathStyle: "drunk", variants: ["normal", "sprinter", "fat"], powerCut: false, fanGust: true, decoyChance: 0.35, strikes: 4, boss: false },

@@ -70,6 +70,22 @@
   const usersPlaysTodayVal = document.getElementById("usersPlaysTodayVal");
   const usersLevelsDoneVal = document.getElementById("usersLevelsDoneVal");
   const usersSearchInput = document.getElementById("usersSearchInput");
+  const usersSortSelect = document.getElementById("usersSortSelect");
+  const usersFiltersToggleBtn = document.getElementById("usersFiltersToggleBtn");
+  const usersFilterPanel = document.getElementById("usersFilterPanel");
+  const usersTimeFieldSelect = document.getElementById("usersTimeFieldSelect");
+  const usersTimeFromInput = document.getElementById("usersTimeFromInput");
+  const usersTimeToInput = document.getElementById("usersTimeToInput");
+  const usersPresetBtns = Array.from(document.querySelectorAll(".users-preset-btn"));
+  const usersCountryFilter = document.getElementById("usersCountryFilter");
+  const usersRegionFilter = document.getElementById("usersRegionFilter");
+  const usersCityFilter = document.getElementById("usersCityFilter");
+  const usersMinLevelInput = document.getElementById("usersMinLevelInput");
+  const usersMaxLevelInput = document.getElementById("usersMaxLevelInput");
+  const usersAccountFilter = document.getElementById("usersAccountFilter");
+  const usersResetFiltersBtn = document.getElementById("usersResetFiltersBtn");
+  const usersResultCount = document.getElementById("usersResultCount");
+  const usersActiveSortTag = document.getElementById("usersActiveSortTag");
   const usersRefreshBtn = document.getElementById("usersRefreshBtn");
   const usersList = document.getElementById("usersList");
   let cachedUsers = [];
@@ -80,12 +96,19 @@
   const saveLevelsBtn = document.getElementById("saveLevelsBtn");
 
   // Audio DOM
-  const catBtns = Array.from(document.querySelectorAll(".cat-btn"));
+  const catBtns = Array.from(document.querySelectorAll(".audio-cat-bar .cat-btn"));
+  const adminAudioRegionSelect = document.getElementById("adminAudioRegionSelect");
+  const adminAudioDeleteRegionBtn = document.getElementById("adminAudioDeleteRegionBtn");
+  const adminAudioIpInput = document.getElementById("adminAudioIpInput");
+  const adminAudioIpLookupBtn = document.getElementById("adminAudioIpLookupBtn");
+  const audioRegionHint = document.getElementById("audioRegionHint");
   const audioCatHint = document.getElementById("audioCatHint");
   const adminAudioFile = document.getElementById("adminAudioFile");
   const adminAudioUploadBtn = document.getElementById("adminAudioUploadBtn");
   const adminAudioList = document.getElementById("adminAudioList");
   const adminAudioPreview = document.getElementById("adminAudioPreview");
+  let activeRegion = "default";
+  let audioMeta = { defaultPools: { buzz: [], hit: [], miss: [], shoot: [] }, statePools: {}, disabledDefaultAudio: [], audioStates: [], audioStateLabels: {}, builtinShootEnabled: true };
 
   // Face Sticker DOM
   const stickerCanvas = document.getElementById("stickerCanvas");
@@ -97,6 +120,7 @@
   const faceZoomVal = document.getElementById("faceZoomVal");
   const faceRotInput = document.getElementById("faceRotInput");
   const faceRotVal = document.getElementById("faceRotVal");
+  const faceMirrorBtn = document.getElementById("faceMirrorBtn");
   const faceShapeSelect = document.getElementById("faceShapeSelect");
   const bgTolInput = document.getElementById("bgTolInput");
   const bgTolVal = document.getElementById("bgTolVal");
@@ -107,6 +131,16 @@
   const saveFaceBtn = document.getElementById("saveFaceBtn");
   const resetFaceBtn = document.getElementById("resetFaceBtn");
 
+  // Audio Length Validation & Trim Modal DOM
+  const audioTrimModal = document.getElementById("audioTrimModal");
+  const audioTrimMsg = document.getElementById("audioTrimMsg");
+  const audioTrimSaveBtn = document.getElementById("audioTrimSaveBtn");
+  const audioTrimReplaceBtn = document.getElementById("audioTrimReplaceBtn");
+  const audioTrimCancelBtn = document.getElementById("audioTrimCancelBtn");
+  const audioTrimCancelBtn2 = document.getElementById("audioTrimCancelBtn2");
+  const AUDIO_MAX_SECONDS = { buzz: 3.5, miss: 14.0, hit: 2.0 };
+  let stMirror = false;
+
   // Account DOM
   const passwordForm = document.getElementById("passwordForm");
   const currentPwInput = document.getElementById("currentPwInput");
@@ -114,6 +148,15 @@
   const exportBackupBtn = document.getElementById("exportBackupBtn");
   const importBackupBtn = document.getElementById("importBackupBtn");
   const importBackupFile = document.getElementById("importBackupFile");
+  const backupSelectAllBtn = document.getElementById("backupSelectAllBtn");
+  const backupSelectNoneBtn = document.getElementById("backupSelectNoneBtn");
+  const importPreviewBox = document.getElementById("importPreviewBox");
+  const importPreviewTitle = document.getElementById("importPreviewTitle");
+  const importPreviewChecks = document.getElementById("importPreviewChecks");
+  const importConfirmBtn = document.getElementById("importConfirmBtn");
+  const importCancelBtn = document.getElementById("importCancelBtn");
+  const backupCheckEls = Array.from(document.querySelectorAll('.backup-box > .backup-checks input[type="checkbox"]'));
+  let pendingImportData = null;
   const logoutBtn = document.getElementById("logoutBtn");
 
   // State
@@ -139,6 +182,15 @@
   function setFeedback(msg, isError = false) {
     adminFeedback.textContent = msg || "";
     adminFeedback.classList.toggle("err", Boolean(isError));
+  }
+
+  function escapeHtml(str) {
+    return String(str == null ? "" : str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   async function api(url, opts = {}) {
@@ -168,10 +220,10 @@
   }
 
   // ---------------------------------------------------------
-  // Modal open/close & auth flow
+  // Modal open/close & dedicated hardened admin auth flow
   // ---------------------------------------------------------
   function renderAuthView() {
-    const loggedInAdmin = Boolean(currentUser && currentUser.role === "admin");
+    const loggedInAdmin = Boolean(currentUser && currentUser.authenticated);
     loginForm.hidden = loggedInAdmin;
     adminDashboard.hidden = !loggedInAdmin;
   }
@@ -187,8 +239,8 @@
     loginError.textContent = "";
 
     try {
-      const me = await api("/api/auth/me", { method: "GET" });
-      currentUser = me.user && me.user.role === "admin" ? me.user : null;
+      const sess = await api("/api/admin/session", { method: "GET" });
+      currentUser = sess && sess.authenticated ? sess : null;
     } catch (_) {
       currentUser = null;
     }
@@ -203,9 +255,9 @@
 
   async function loadAdminData() {
     try {
-      const data = await api("/api/config", { method: "GET" });
+      const data = await api("/api/config?admin=1", { method: "GET" });
       currentConfig = data.config;
-      currentAudio = data.audio || { buzz: [], hit: [], miss: [], shoot: [] };
+      syncAudioPayload(data.audio || {});
       const gl = window.GoonLevels;
       const savedLevels = Array.isArray(currentConfig.levels) ? currentConfig.levels : [];
       draftLevels = Array.from({ length: 30 }, (_, idx) => {
@@ -253,20 +305,22 @@
     ev.preventDefault();
     loginError.textContent = "";
     try {
-      const res = await api("/api/auth/login", {
+      const totpInput = document.getElementById("loginTotp");
+      const res = await api("/api/admin/login", {
         method: "POST",
         body: JSON.stringify({
           username: loginUsername.value.trim(),
           password: loginPassword.value,
-          requireAdmin: true,
+          totpCode: totpInput ? totpInput.value.trim() : "",
         }),
       });
-      currentUser = res.user;
+      currentUser = res;
       loginPassword.value = "";
+      if (totpInput) totpInput.value = "";
       renderAuthView();
-      window.GoonGame?.setCurrentUser?.(res.user);
+      window.GoonGame?.setAdminSession?.(true);
       await loadAdminData();
-      setFeedback("Signed in as admin.");
+      setFeedback("Admin session verified (8h).");
     } catch (err) {
       loginError.textContent = err.message;
     }
@@ -274,12 +328,13 @@
 
   logoutBtn.addEventListener("click", async () => {
     try {
-      await api("/api/auth/logout", { method: "POST" });
+      await api("/api/admin/logout", { method: "POST" });
     } catch (_) {}
     currentUser = null;
     renderAuthView();
-    setFeedback("");
-    window.GoonGame?.setCurrentUser?.(null);
+    setFeedback("Admin session locked. Test player login kept active.");
+    window.GoonGame?.setAdminSession?.(false);
+    closeModal();
   });
 
   passwordForm.addEventListener("submit", async (ev) => {
@@ -300,41 +355,139 @@
     }
   });
 
+  backupSelectAllBtn?.addEventListener("click", () => backupCheckEls.forEach((c) => { c.checked = true; }));
+  backupSelectNoneBtn?.addEventListener("click", () => backupCheckEls.forEach((c) => { c.checked = false; }));
+
   exportBackupBtn?.addEventListener("click", async () => {
+    const selected = backupCheckEls.filter((c) => c.checked).map((c) => c.value);
+    if (!selected.length) {
+      setFeedback("Please tick at least one section to export.", true);
+      return;
+    }
     try {
-      const data = await api("/api/admin/export", { method: "GET" });
+      exportBackupBtn.disabled = true;
+      exportBackupBtn.textContent = "⏳ Exporting…";
+      setFeedback(`Preparing backup (${selected.length} section(s))…`);
+      const data = await api(`/api/admin/export?include=${encodeURIComponent(selected.join(","))}`, { method: "GET" });
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `goon-shooter-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const tag = selected.length === backupCheckEls.length ? "full" : selected.slice(0, 2).join("-");
+      a.download = `goon-shooter-backup-${tag}-${new Date().toISOString().slice(0, 10)}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setFeedback(`Exported backup (${(data.users || []).length} user(s))!`);
+      const mb = (blob.size / (1024 * 1024)).toFixed(2);
+      setFeedback(`✅ Exported ${selected.length} section(s) (${mb} MB)!`);
     } catch (err) {
       setFeedback(err.message, true);
+    } finally {
+      exportBackupBtn.disabled = false;
+      exportBackupBtn.textContent = "⬇ Export Selected JSON";
     }
   });
 
+  function clearImportPreview() {
+    pendingImportData = null;
+    if (importPreviewBox) importPreviewBox.hidden = true;
+    if (importPreviewChecks) importPreviewChecks.innerHTML = "";
+  }
+
+  importCancelBtn?.addEventListener("click", clearImportPreview);
   importBackupBtn?.addEventListener("click", () => importBackupFile?.click());
   importBackupFile?.addEventListener("change", async () => {
     const file = importBackupFile.files && importBackupFile.files[0];
     if (!file) return;
     try {
+      if (importBackupBtn) {
+        importBackupBtn.disabled = true;
+        importBackupBtn.textContent = "⏳ Reading…";
+      }
+      setFeedback(`Reading "${file.name}"…`);
       const text = await file.text();
       const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== "object") throw new Error("Invalid backup JSON.");
+      const labels = [
+        ["users", "Users & Progress", Array.isArray(parsed.users) ? `${parsed.users.length}` : null],
+        ["config", "Config & Levels", parsed.config && typeof parsed.config === "object" ? `${(parsed.config.levels || []).length} lvls` : null],
+        ["siteContent", "Content Editor Text", parsed.siteContent && typeof parsed.siteContent === "object" ? "yes" : null],
+        ["siteMedia", "Logo & Site Images", parsed.siteMedia && typeof parsed.siteMedia === "object" ? `${Object.keys(parsed.siteMedia).length}` : null],
+        ["audio", "Custom Audio Clips", parsed.audio && parsed.audio.clips && typeof parsed.audio.clips === "object" ? `${Object.keys(parsed.audio.clips).length}` : null],
+        ["feedbacks", "Feedbacks", Array.isArray(parsed.feedbacks) ? `${parsed.feedbacks.length}` : null],
+        ["notifications", "Notifications", Array.isArray(parsed.notifications) ? `${parsed.notifications.length}` : null],
+        ["audit", "Audit Log", Array.isArray(parsed.audit) ? `${parsed.audit.length}` : null],
+      ].filter(([, , info]) => info !== null);
+
+      if (!labels.length) throw new Error("No recognized backup sections found in this JSON file.");
+      pendingImportData = parsed;
+      if (importPreviewChecks) {
+        importPreviewChecks.innerHTML = "";
+        for (const [key, title, info] of labels) {
+          const lbl = document.createElement("label");
+          lbl.className = "backup-chk";
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.value = key;
+          cb.checked = true;
+          lbl.appendChild(cb);
+          lbl.appendChild(document.createTextNode(` ${title} (${info})`));
+          importPreviewChecks.appendChild(lbl);
+        }
+      }
+      if (importPreviewTitle) {
+        const dt = parsed.exportedAt ? new Date(parsed.exportedAt * 1000).toLocaleString() : "unknown date";
+        importPreviewTitle.textContent = `Choose sections to merge from "${file.name}" (${dt}):`;
+      }
+      if (importPreviewBox) importPreviewBox.hidden = false;
+      setFeedback("File loaded — pick sections below and click Confirm Merge.");
+    } catch (err) {
+      clearImportPreview();
+      setFeedback(`Import failed: ${err.message}`, true);
+    } finally {
+      if (importBackupBtn) {
+        importBackupBtn.disabled = false;
+        importBackupBtn.textContent = "⬆ Import & Merge";
+      }
+      importBackupFile.value = "";
+    }
+  });
+
+  importConfirmBtn?.addEventListener("click", async () => {
+    if (!pendingImportData) return;
+    const sections = importPreviewChecks
+      ? Array.from(importPreviewChecks.querySelectorAll('input[type="checkbox"]:checked')).map((c) => c.value)
+      : [];
+    if (!sections.length) {
+      setFeedback("Please tick at least one section to merge.", true);
+      return;
+    }
+    try {
+      importConfirmBtn.disabled = true;
+      importConfirmBtn.textContent = "⏳ Merging…";
+      setFeedback(`Merging ${sections.length} section(s)… please wait.`);
       const res = await api("/api/admin/import", {
         method: "POST",
-        body: JSON.stringify(parsed),
+        body: JSON.stringify({ ...pendingImportData, sections }),
       });
-      setFeedback(`Merged ${res.mergedUsers || 0} user record(s) safely!`);
+      const parts = [];
+      if (res.mergedUsers) parts.push(`${res.mergedUsers} user(s)`);
+      if (res.configUpdated) parts.push("config");
+      if (res.siteContentUpdated) parts.push("content text");
+      if (res.importedMedia) parts.push(`${res.importedMedia} image(s)`);
+      if (res.importedAudio) parts.push(`${res.importedAudio} audio clip(s)`);
+      if (res.importedFeedbacks) parts.push(`${res.importedFeedbacks} feedback(s)`);
+      if (res.importedNotifications) parts.push(`${res.importedNotifications} notification(s)`);
+      if (res.importedAudit) parts.push(`${res.importedAudit} audit entry(s)`);
+      setFeedback(`Merged safely: ${parts.length ? parts.join(", ") : "no new records"}!`);
+      clearImportPreview();
       await loadAdminData();
     } catch (err) {
       setFeedback(`Import failed: ${err.message}`, true);
     } finally {
-      importBackupFile.value = "";
+      importConfirmBtn.disabled = false;
+      importConfirmBtn.textContent = "Confirm Merge";
     }
   });
 
@@ -356,10 +509,18 @@
     });
   }
 
+  function openUsersTab() {
+    openModal().then(() => {
+      const btn = tabBtns.find((b) => b.dataset.tab === "users");
+      if (btn) btn.click();
+    });
+  }
+
   window.GoonAdmin = {
     openModal,
     closeModal,
     openCheatsTab,
+    openUsersTab,
   };
 
   // Tab switching
@@ -374,10 +535,114 @@
       setFeedback("");
       if (key === "face" && sourceImg) renderStickerEditor();
       if (key === "users") loadUsersActivity();
-      if (key === "feedback") loadFeedbacks(false);
+      if (key === "feedback") loadFeedbacks(false, true);
       if (key === "notify") loadAdminNotifications(false);
       if (key === "cheats") syncCheatButtons();
+      if (key === "account") loadAdminSecurityPanel();
     });
+  });
+
+  // ---------------------------------------------------------
+  // Admin 2FA (TOTP) & Audit Log inside Account tab
+  // ---------------------------------------------------------
+  async function loadAdminSecurityPanel() {
+    const statusEl = document.getElementById("admin2faStatus");
+    const setupBtn = document.getElementById("admin2faSetupBtn");
+    const disableWrap = document.getElementById("admin2faDisableWrap");
+    const auditEl = document.getElementById("adminAuditList");
+    try {
+      const sess = await api("/api/admin/session", { method: "GET" });
+      if (statusEl) {
+        statusEl.textContent = sess.totpEnabled
+          ? `✅ 2FA Active (${sess.totpSource === "env" ? "Locked via Env Var" : "Authenticator App"})`
+          : "⚠️ 2FA Not Enabled — recommended for security!";
+      }
+      if (setupBtn) setupBtn.hidden = Boolean(sess.totpEnabled);
+      if (disableWrap) disableWrap.hidden = !sess.totpEnabled || sess.totpSource === "env";
+    } catch (_) {}
+    if (auditEl) {
+      try {
+        const res = await api("/api/admin/audit", { method: "GET" });
+        const rows = Array.isArray(res.entries) ? res.entries.slice(0, 20) : [];
+        auditEl.innerHTML = rows.length
+          ? rows
+              .map(
+                (r) =>
+                  `<div class="audit-row"><span><strong>${escapeHtml(r.action)}</strong> — ${escapeHtml(r.detail || "")}</span><small>${r.at ? new Date(r.at * 1000).toLocaleString() : ""}</small></div>`
+              )
+              .join("")
+          : `<p class="admin-desc small">No audit entries yet.</p>`;
+      } catch (_) {
+        auditEl.innerHTML = `<p class="admin-desc small">Audit log unavailable.</p>`;
+      }
+    }
+  }
+
+  const admin2faSetupBtn = document.getElementById("admin2faSetupBtn");
+  const admin2faBox = document.getElementById("admin2faBox");
+  const admin2faSecretVal = document.getElementById("admin2faSecretVal");
+  const admin2faCopyBtn = document.getElementById("admin2faCopyBtn");
+  const admin2faOpenLink = document.getElementById("admin2faOpenLink");
+  const admin2faCodeInput = document.getElementById("admin2faCodeInput");
+  const admin2faEnableBtn = document.getElementById("admin2faEnableBtn");
+  const admin2faDisableBtn = document.getElementById("admin2faDisableBtn");
+  const admin2faDisablePw = document.getElementById("admin2faDisablePw");
+  const admin2faDisableCode = document.getElementById("admin2faDisableCode");
+
+  admin2faSetupBtn?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/admin/2fa/setup", { method: "POST" });
+      if (admin2faSecretVal) admin2faSecretVal.textContent = res.secret;
+      if (admin2faOpenLink && res.otpauthUri) admin2faOpenLink.href = res.otpauthUri;
+      if (admin2faBox) admin2faBox.hidden = false;
+      setFeedback("Tap Copy Key or Open App to add to Google Authenticator / Apple Passwords, then enter the 6-digit code.");
+    } catch (err) {
+      setFeedback(err.message, true);
+    }
+  });
+
+  admin2faCopyBtn?.addEventListener("click", async () => {
+    const key = (admin2faSecretVal?.textContent || "").trim();
+    if (!key) return;
+    try {
+      await navigator.clipboard.writeText(key);
+      setFeedback("2FA key copied! Paste it into your Authenticator App.");
+    } catch (_) {
+      setFeedback("Long-press the key above to copy it manually.");
+    }
+  });
+
+  admin2faEnableBtn?.addEventListener("click", async () => {
+    try {
+      await api("/api/admin/2fa/enable", {
+        method: "POST",
+        body: JSON.stringify({ code: (admin2faCodeInput?.value || "").trim() }),
+      });
+      if (admin2faBox) admin2faBox.hidden = true;
+      if (admin2faCodeInput) admin2faCodeInput.value = "";
+      setFeedback("2FA enabled! Next admin sign-in will ask for your 6-digit code.");
+      loadAdminSecurityPanel();
+    } catch (err) {
+      setFeedback(err.message, true);
+    }
+  });
+
+  admin2faDisableBtn?.addEventListener("click", async () => {
+    try {
+      await api("/api/admin/2fa/disable", {
+        method: "POST",
+        body: JSON.stringify({
+          password: admin2faDisablePw?.value || "",
+          code: (admin2faDisableCode?.value || "").trim(),
+        }),
+      });
+      if (admin2faDisablePw) admin2faDisablePw.value = "";
+      if (admin2faDisableCode) admin2faDisableCode.value = "";
+      setFeedback("2FA disabled.");
+      loadAdminSecurityPanel();
+    } catch (err) {
+      setFeedback(err.message, true);
+    }
   });
 
   // ---------------------------------------------------------
@@ -455,16 +720,260 @@
     }
   }
 
+  function getEffectiveLevel(u) {
+    const hi = Number(u.highestLevel) || 0;
+    const cur = Number(u.currentLevel) || 1;
+    return Math.max(hi, cur > 1 ? cur - 1 : 0);
+  }
+
+  function getUserLocPart(u, field) {
+    const loc = u.location && typeof u.location === "object" ? u.location : null;
+    return loc && loc[field] ? String(loc[field]).trim() : "";
+  }
+
+  function toDatetimeLocalValue(ms) {
+    const d = new Date(ms);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function populateSelectOptions(selectEl, allLabel, values, currentVal) {
+    if (!selectEl) return "";
+    const unique = Array.from(new Set(values.filter(Boolean))).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+    selectEl.innerHTML = "";
+    const allOpt = document.createElement("option");
+    allOpt.value = "";
+    allOpt.textContent = allLabel;
+    selectEl.appendChild(allOpt);
+    for (const v of unique) {
+      const opt = document.createElement("option");
+      opt.value = v;
+      opt.textContent = v;
+      selectEl.appendChild(opt);
+    }
+    const stillValid = currentVal && unique.includes(currentVal) ? currentVal : "";
+    selectEl.value = stillValid;
+    return stillValid;
+  }
+
+  function refreshLocationFilterOptions(keepSelection = true) {
+    const selCountry = keepSelection ? usersCountryFilter?.value || "" : "";
+    const selRegion = keepSelection ? usersRegionFilter?.value || "" : "";
+    const selCity = keepSelection ? usersCityFilter?.value || "" : "";
+
+    const validCountry = populateSelectOptions(
+      usersCountryFilter,
+      "All Countries",
+      cachedUsers.map((u) => getUserLocPart(u, "country")),
+      selCountry
+    );
+    const countryMatches = validCountry
+      ? cachedUsers.filter((u) => getUserLocPart(u, "country") === validCountry)
+      : cachedUsers;
+    const validRegion = populateSelectOptions(
+      usersRegionFilter,
+      "All States",
+      countryMatches.map((u) => getUserLocPart(u, "region")),
+      selRegion
+    );
+    const regionMatches = validRegion
+      ? countryMatches.filter((u) => getUserLocPart(u, "region") === validRegion)
+      : countryMatches;
+    populateSelectOptions(
+      usersCityFilter,
+      "All Cities",
+      regionMatches.map((u) => getUserLocPart(u, "city")),
+      selCity
+    );
+  }
+
+  function parseInputUnixSec(inputEl) {
+    const raw = (inputEl?.value || "").trim();
+    if (!raw) return null;
+    const ms = new Date(raw).getTime();
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+  }
+
+  function countActiveUserFilters() {
+    let n = 0;
+    if ((usersTimeFromInput?.value || "").trim() || (usersTimeToInput?.value || "").trim()) n++;
+    if (usersCountryFilter?.value) n++;
+    if (usersRegionFilter?.value) n++;
+    if (usersCityFilter?.value) n++;
+    if ((usersMinLevelInput?.value || "").trim() !== "") n++;
+    if ((usersMaxLevelInput?.value || "").trim() !== "") n++;
+    if (usersAccountFilter && usersAccountFilter.value && usersAccountFilter.value !== "all") n++;
+    return n;
+  }
+
+  function updateFilterToggleBadge() {
+    const active = countActiveUserFilters();
+    if (usersFiltersToggleBtn) {
+      usersFiltersToggleBtn.textContent = active > 0 ? `⚙ Filters (${active})` : "⚙ Filters";
+      usersFiltersToggleBtn.classList.toggle("has-active", active > 0);
+    }
+  }
+
+  function compareStrWithMissingLast(a, b) {
+    if (!a && !b) return 0;
+    if (!a) return 1;
+    if (!b) return -1;
+    return a.localeCompare(b, undefined, { sensitivity: "base" });
+  }
+
+  function compareUsers(a, b, sortKey) {
+    const numDesc = (x, y) => (y - x) || compareStrWithMissingLast(a.username, b.username);
+    const numAsc = (x, y) => (x - y) || compareStrWithMissingLast(a.username, b.username);
+    const timeDesc = (x, y) => {
+      if (!x && !y) return 0;
+      if (!x) return 1;
+      if (!y) return -1;
+      return y - x;
+    };
+    const timeAsc = (x, y) => {
+      if (!x && !y) return 0;
+      if (!x) return 1;
+      if (!y) return -1;
+      return x - y;
+    };
+
+    switch (sortKey) {
+      case "lastLoginAsc":
+        return timeAsc(Number(a.lastLoginAt) || 0, Number(b.lastLoginAt) || 0);
+      case "lastPlayedDesc":
+        return timeDesc(Number(a.lastPlayedAt) || 0, Number(b.lastPlayedAt) || 0);
+      case "lastPlayedAsc":
+        return timeAsc(Number(a.lastPlayedAt) || 0, Number(b.lastPlayedAt) || 0);
+      case "createdDesc":
+        return timeDesc(Number(a.createdAt) || 0, Number(b.createdAt) || 0);
+      case "createdAsc":
+        return timeAsc(Number(a.createdAt) || 0, Number(b.createdAt) || 0);
+      case "levelDesc":
+        return numDesc(getEffectiveLevel(a), getEffectiveLevel(b)) || numDesc(Number(a.bestScore) || 0, Number(b.bestScore) || 0);
+      case "levelAsc":
+        return numAsc(getEffectiveLevel(a), getEffectiveLevel(b)) || numAsc(Number(a.bestScore) || 0, Number(b.bestScore) || 0);
+      case "completedDesc":
+        return numDesc(Number(a.levelsCompleted) || 0, Number(b.levelsCompleted) || 0);
+      case "scoreDesc":
+        return numDesc(Number(a.bestScore) || 0, Number(b.bestScore) || 0);
+      case "scoreAsc":
+        return numAsc(Number(a.bestScore) || 0, Number(b.bestScore) || 0);
+      case "starsDesc":
+        return numDesc(Number(a.totalStars) || 0, Number(b.totalStars) || 0);
+      case "accuracyDesc":
+        return numDesc(Number(a.accuracy) || 0, Number(b.accuracy) || 0);
+      case "playsDesc":
+        return numDesc(Number(a.totalPlays) || 0, Number(b.totalPlays) || 0);
+      case "playsTodayDesc":
+        return numDesc(Number(a.playsToday) || 0, Number(b.playsToday) || 0);
+      case "loginsDesc":
+        return numDesc(Number(a.loginCount) || 0, Number(b.loginCount) || 0);
+      case "countryAsc":
+        return (
+          compareStrWithMissingLast(getUserLocPart(a, "country"), getUserLocPart(b, "country")) ||
+          compareStrWithMissingLast(getUserLocPart(a, "region"), getUserLocPart(b, "region")) ||
+          compareStrWithMissingLast(getUserLocPart(a, "city"), getUserLocPart(b, "city")) ||
+          compareStrWithMissingLast(a.username, b.username)
+        );
+      case "regionAsc":
+        return (
+          compareStrWithMissingLast(getUserLocPart(a, "region"), getUserLocPart(b, "region")) ||
+          compareStrWithMissingLast(getUserLocPart(a, "city"), getUserLocPart(b, "city")) ||
+          compareStrWithMissingLast(a.username, b.username)
+        );
+      case "cityAsc":
+        return (
+          compareStrWithMissingLast(getUserLocPart(a, "city"), getUserLocPart(b, "city")) ||
+          compareStrWithMissingLast(a.username, b.username)
+        );
+      case "nameAsc":
+        return compareStrWithMissingLast(String(a.username || ""), String(b.username || ""));
+      case "nameDesc":
+        return compareStrWithMissingLast(String(b.username || ""), String(a.username || ""));
+      case "lastLoginDesc":
+      default:
+        return timeDesc(Number(a.lastLoginAt) || 0, Number(b.lastLoginAt) || 0);
+    }
+  }
+
   function renderUsers() {
     if (!usersList) return;
     const q = (usersSearchInput?.value || "").trim().toLowerCase();
-    const filtered = cachedUsers.filter((u) => !q || String(u.username || "").toLowerCase().includes(q));
+    const sortKey = usersSortSelect?.value || "lastLoginDesc";
+    const timeField = usersTimeFieldSelect?.value || "lastPlayedAt";
+    const fromSec = parseInputUnixSec(usersTimeFromInput);
+    const toSecRaw = parseInputUnixSec(usersTimeToInput);
+    const toSec = toSecRaw !== null ? toSecRaw + 59 : null; // include full end minute!
+    const countryFilter = usersCountryFilter?.value || "";
+    const regionFilter = usersRegionFilter?.value || "";
+    const cityFilter = usersCityFilter?.value || "";
+    const minLvlRaw = (usersMinLevelInput?.value || "").trim();
+    const maxLvlRaw = (usersMaxLevelInput?.value || "").trim();
+    const minLvl = minLvlRaw !== "" ? Number(minLvlRaw) : null;
+    const maxLvl = maxLvlRaw !== "" ? Number(maxLvlRaw) : null;
+    const accountFilter = usersAccountFilter?.value || "all";
+
+    const filtered = cachedUsers.filter((u) => {
+      if (q) {
+        const hay = [
+          u.username,
+          getUserLocPart(u, "city"),
+          getUserLocPart(u, "region"),
+          getUserLocPart(u, "country"),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (fromSec !== null || toSec !== null) {
+        const ts = Number(u[timeField]) || 0;
+        if (!ts) return false;
+        if (fromSec !== null && ts < fromSec) return false;
+        if (toSec !== null && ts > toSec) return false;
+      }
+      if (countryFilter && getUserLocPart(u, "country") !== countryFilter) return false;
+      if (regionFilter && getUserLocPart(u, "region") !== regionFilter) return false;
+      if (cityFilter && getUserLocPart(u, "city") !== cityFilter) return false;
+      const effLvl = getEffectiveLevel(u);
+      if (minLvl !== null && Number.isFinite(minLvl) && effLvl < minLvl) return false;
+      if (maxLvl !== null && Number.isFinite(maxLvl) && effLvl > maxLvl) return false;
+      if (accountFilter === "activeToday" && !(Number(u.playsToday) > 0)) return false;
+      if (accountFilter === "neverPlayed" && (Number(u.totalPlays) > 0 || Number(u.bestScore) > 0)) return false;
+      if (accountFilter === "google" && !u.googleLinked) return false;
+      if (accountFilter === "passwordOnly" && u.googleLinked) return false;
+      if (accountFilter === "hasAvatar" && !u.hasAvatar) return false;
+      if (accountFilter === "hasFace" && !u.hasCustomFace) return false;
+      if (accountFilter === "hasLocation" && !(getUserLocPart(u, "city") || getUserLocPart(u, "region") || getUserLocPart(u, "country"))) return false;
+      if (accountFilter === "playersOnly" && u.role === "admin") return false;
+      if (accountFilter === "adminsOnly" && u.role !== "admin") return false;
+      return true;
+    });
+
+    filtered.sort((a, b) => compareUsers(a, b, sortKey));
+    updateFilterToggleBadge();
+
+    if (usersResultCount) {
+      usersResultCount.textContent =
+        filtered.length === cachedUsers.length
+          ? `Showing ${filtered.length} user${filtered.length === 1 ? "" : "s"}`
+          : `Showing ${filtered.length} of ${cachedUsers.length} users`;
+    }
+    if (usersActiveSortTag) {
+      const selOpt = usersSortSelect?.selectedOptions?.[0];
+      usersActiveSortTag.textContent = selOpt ? `Sorted: ${selOpt.textContent}` : "";
+    }
+
     usersList.innerHTML = "";
 
     if (filtered.length === 0) {
       const empty = document.createElement("p");
       empty.className = "admin-desc small";
-      empty.textContent = q ? "No matching nicknames." : "No users recorded yet.";
+      empty.textContent =
+        fromSec !== null && toSec !== null && fromSec > toSec
+          ? "Start date/time is after the end date/time."
+          : q || countActiveUserFilters() > 0
+            ? "No users match these filters."
+            : "No users recorded yet.";
       usersList.appendChild(empty);
       return;
     }
@@ -480,10 +989,36 @@
       nick.textContent = u.username; // safe textContent for arbitrary slang/characters
       const roleWrap = document.createElement("div");
       roleWrap.className = "audio-item-actions";
+      if (u.googleLinked) {
+        const gPill = document.createElement("span");
+        gPill.className = "role-pill google";
+        gPill.textContent = "GOOGLE";
+        gPill.title = "Linked with Google Sign-In";
+        roleWrap.appendChild(gPill);
+      }
       const role = document.createElement("span");
       role.className = `role-pill${u.role === "admin" ? " admin" : ""}`;
       role.textContent = u.role === "admin" ? "ADMIN" : "PLAYER";
       roleWrap.appendChild(role);
+
+      if (u.hasAvatar) {
+        const avDelBtn = document.createElement("button");
+        avDelBtn.type = "button";
+        avDelBtn.className = "ink-btn mini-btn";
+        avDelBtn.textContent = "Remove Avatar";
+        avDelBtn.title = `Remove public avatar for ${u.username}`;
+        avDelBtn.addEventListener("click", async () => {
+          if (!window.confirm(`Remove public profile photo for "${u.username}"? (Their account & progress stay safe.)`)) return;
+          try {
+            await api(`/api/admin/users/${encodeURIComponent(u.username)}/avatar`, { method: "DELETE" });
+            setFeedback(`Removed avatar for "${u.username}".`);
+            await loadUsersActivity();
+          } catch (err) {
+            setFeedback(err.message, true);
+          }
+        });
+        roleWrap.appendChild(avDelBtn);
+      }
 
       if (u.role !== "admin") {
         const delBtn = document.createElement("button");
@@ -540,6 +1075,11 @@
       const loginInfo = document.createElement("span");
       loginInfo.textContent = `Last login: ${formatTime(u.lastLoginAt)} (${u.loginCount}×)`;
       meta.appendChild(loginInfo);
+      if (u.createdAt) {
+        const joinedInfo = document.createElement("span");
+        joinedInfo.textContent = `Joined: ${formatTime(u.createdAt)}`;
+        meta.appendChild(joinedInfo);
+      }
       if (u.highestLevel > 0) {
         const hiInfo = document.createElement("span");
         hiInfo.textContent = `Highest cleared: Lvl ${u.highestLevel}`;
@@ -550,10 +1090,28 @@
         curInfo.textContent = `Saved at: Lvl ${u.currentLevel}`;
         meta.appendChild(curInfo);
       }
+      if (Number(u.totalStars) > 0) {
+        const starInfo = document.createElement("span");
+        starInfo.textContent = `★ ${u.totalStars}`;
+        meta.appendChild(starInfo);
+      }
+      if (Number(u.accuracy) > 0) {
+        const accInfo = document.createElement("span");
+        accInfo.textContent = `Accuracy: ${u.accuracy}%`;
+        meta.appendChild(accInfo);
+      }
       if (u.lastPlayedAt) {
         const lp = document.createElement("span");
         lp.textContent = `Last played: ${formatTime(u.lastPlayedAt)}`;
         meta.appendChild(lp);
+      }
+      if (u.location && (u.location.city || u.location.region || u.location.country)) {
+        const locParts = [u.location.city, u.location.region, u.location.country].filter(Boolean);
+        const locPill = document.createElement("span");
+        locPill.className = "user-loc-pill";
+        locPill.textContent = `📍 ${locParts.join(", ")}`;
+        locPill.title = "Approximate IP location (admin only)";
+        meta.appendChild(locPill);
       }
       card.appendChild(meta);
 
@@ -584,31 +1142,128 @@
       if (usersTotalVal) usersTotalVal.textContent = String(data.summary?.totalUsers ?? cachedUsers.length);
       if (usersPlaysTodayVal) usersPlaysTodayVal.textContent = String(data.summary?.playsTodayTotal ?? 0);
       if (usersLevelsDoneVal) usersLevelsDoneVal.textContent = String(data.summary?.levelsCompletedTotal ?? 0);
+      refreshLocationFilterOptions(true);
       renderUsers();
     } catch (err) {
       setFeedback(`Could not load users: ${err.message}`, true);
     }
   }
 
+  function applyTimePreset(preset) {
+    usersPresetBtns.forEach((b) => b.classList.toggle("active", b.dataset.preset === preset));
+    const now = new Date();
+    if (preset === "any") {
+      if (usersTimeFromInput) usersTimeFromInput.value = "";
+      if (usersTimeToInput) usersTimeToInput.value = "";
+    } else if (preset === "today") {
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+      if (usersTimeFromInput) usersTimeFromInput.value = toDatetimeLocalValue(start.getTime());
+      if (usersTimeToInput) usersTimeToInput.value = toDatetimeLocalValue(now.getTime());
+    } else if (preset === "24h") {
+      if (usersTimeFromInput) usersTimeFromInput.value = toDatetimeLocalValue(now.getTime() - 24 * 3600 * 1000);
+      if (usersTimeToInput) usersTimeToInput.value = toDatetimeLocalValue(now.getTime());
+    } else if (preset === "7d") {
+      if (usersTimeFromInput) usersTimeFromInput.value = toDatetimeLocalValue(now.getTime() - 7 * 24 * 3600 * 1000);
+      if (usersTimeToInput) usersTimeToInput.value = toDatetimeLocalValue(now.getTime());
+    } else if (preset === "30d") {
+      if (usersTimeFromInput) usersTimeFromInput.value = toDatetimeLocalValue(now.getTime() - 30 * 24 * 3600 * 1000);
+      if (usersTimeToInput) usersTimeToInput.value = toDatetimeLocalValue(now.getTime());
+    }
+    renderUsers();
+  }
+
   usersSearchInput?.addEventListener("input", renderUsers);
+  usersSortSelect?.addEventListener("change", renderUsers);
+  usersTimeFieldSelect?.addEventListener("change", renderUsers);
+  usersTimeFromInput?.addEventListener("input", () => {
+    usersPresetBtns.forEach((b) => b.classList.remove("active"));
+    renderUsers();
+  });
+  usersTimeToInput?.addEventListener("input", () => {
+    usersPresetBtns.forEach((b) => b.classList.remove("active"));
+    renderUsers();
+  });
+  usersPresetBtns.forEach((btn) => {
+    btn.addEventListener("click", () => applyTimePreset(btn.dataset.preset || "any"));
+  });
+  usersCountryFilter?.addEventListener("change", () => {
+    refreshLocationFilterOptions(true);
+    renderUsers();
+  });
+  usersRegionFilter?.addEventListener("change", () => {
+    refreshLocationFilterOptions(true);
+    renderUsers();
+  });
+  usersCityFilter?.addEventListener("change", renderUsers);
+  usersMinLevelInput?.addEventListener("input", renderUsers);
+  usersMaxLevelInput?.addEventListener("input", renderUsers);
+  usersAccountFilter?.addEventListener("change", renderUsers);
+  usersFiltersToggleBtn?.addEventListener("click", () => {
+    if (!usersFilterPanel) return;
+    const nextOpen = usersFilterPanel.hidden;
+    usersFilterPanel.hidden = !nextOpen;
+    usersFiltersToggleBtn.setAttribute("aria-expanded", String(nextOpen));
+  });
+  usersResetFiltersBtn?.addEventListener("click", () => {
+    if (usersSearchInput) usersSearchInput.value = "";
+    if (usersTimeFromInput) usersTimeFromInput.value = "";
+    if (usersTimeToInput) usersTimeToInput.value = "";
+    if (usersMinLevelInput) usersMinLevelInput.value = "";
+    if (usersMaxLevelInput) usersMaxLevelInput.value = "";
+    if (usersAccountFilter) usersAccountFilter.value = "all";
+    if (usersTimeFieldSelect) usersTimeFieldSelect.value = "lastPlayedAt";
+    if (usersCountryFilter) usersCountryFilter.value = "";
+    if (usersRegionFilter) usersRegionFilter.value = "";
+    if (usersCityFilter) usersCityFilter.value = "";
+    usersPresetBtns.forEach((b) => b.classList.toggle("active", b.dataset.preset === "any"));
+    refreshLocationFilterOptions(false);
+    renderUsers();
+  });
   usersRefreshBtn?.addEventListener("click", loadUsersActivity);
 
   // ---------------------------------------------------------
-  // Player Feedback & Bug Reports Tab
+  // Player Feedback & Bug Reports Tab (unread badge clears once viewed!)
   // ---------------------------------------------------------
-  function updateFeedbackBadge(count) {
-    const n = Math.max(0, Number(count) || 0);
-    if (adminFbTotalVal) adminFbTotalVal.textContent = String(n);
+  const SEEN_FB_KEY = "gs_seen_feedbacks_v1";
+
+  function loadSeenFeedbackIds() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(SEEN_FB_KEY) || "[]");
+      return new Set(Array.isArray(arr) ? arr.map(String) : []);
+    } catch (_) {
+      return new Set();
+    }
+  }
+
+  function saveSeenFeedbackIds(setObj) {
+    try {
+      localStorage.setItem(SEEN_FB_KEY, JSON.stringify(Array.from(setObj).slice(-250)));
+    } catch (_) {}
+  }
+
+  function markAllFeedbacksSeen() {
+    const seen = loadSeenFeedbackIds();
+    cachedFeedbacks.forEach((fb) => {
+      if (fb && fb.id != null) seen.add(String(fb.id));
+    });
+    saveSeenFeedbackIds(seen);
+  }
+
+  function updateFeedbackBadge() {
+    const total = cachedFeedbacks.length;
+    if (adminFbTotalVal) adminFbTotalVal.textContent = String(total);
+    const seen = loadSeenFeedbackIds();
+    const unread = cachedFeedbacks.filter((fb) => fb && fb.id != null && !seen.has(String(fb.id))).length;
     if (adminFbCountBadge) {
-      adminFbCountBadge.textContent = String(n > 99 ? "99+" : n);
-      adminFbCountBadge.hidden = n <= 0;
+      adminFbCountBadge.textContent = String(unread > 99 ? "99+" : unread);
+      adminFbCountBadge.hidden = unread <= 0;
     }
   }
 
   function renderFeedbacks() {
     if (!adminFbList) return;
     adminFbList.innerHTML = "";
-    updateFeedbackBadge(cachedFeedbacks.length);
+    updateFeedbackBadge();
 
     if (!cachedFeedbacks.length) {
       const empty = document.createElement("p");
@@ -618,7 +1273,7 @@
       return;
     }
 
-    const catLabels = { bug: "🐞 Bug", idea: "💡 Idea", message: "💬 Msg" };
+    const catLabels = { bug: "🐞 Bug", idea: "💡 Idea", message: "💬 Msg", report: "🚩 Report" };
     for (const fb of cachedFeedbacks) {
       const card = document.createElement("div");
       card.className = "fb-admin-card";
@@ -630,7 +1285,7 @@
       who.className = "fb-admin-who";
 
       const cat = document.createElement("span");
-      const safeCat = ["bug", "idea", "message"].includes(fb.category) ? fb.category : "message";
+      const safeCat = ["bug", "idea", "message", "report"].includes(fb.category) ? fb.category : "message";
       cat.className = `fb-type-pill ${safeCat}`;
       cat.textContent = catLabels[safeCat];
 
@@ -676,17 +1331,20 @@
     }
   }
 
-  async function loadFeedbacks(silent = false) {
+  async function loadFeedbacks(silent = false, markSeen = false) {
     try {
       const data = await api("/api/admin/feedbacks", { method: "GET" });
       cachedFeedbacks = Array.isArray(data.feedbacks) ? data.feedbacks : [];
+      if (markSeen || (tabPanes.feedback && !tabPanes.feedback.hidden)) {
+        markAllFeedbacksSeen();
+      }
       renderFeedbacks();
     } catch (err) {
       if (!silent) setFeedback(`Could not load feedback: ${err.message}`, true);
     }
   }
 
-  adminFbRefreshBtn?.addEventListener("click", () => loadFeedbacks(false));
+  adminFbRefreshBtn?.addEventListener("click", () => loadFeedbacks(false, true));
 
   // ---------------------------------------------------------
   // Admin Custom Notifications / Announcements Tab
@@ -855,8 +1513,180 @@
   });
 
   // ---------------------------------------------------------
-  // Audio Manager (Buzz / Hit / Miss / Shoot)
+  // Audio Manager (Default + State-Based Regional Packs: Buzz / Hit / Miss / Shoot)
   // ---------------------------------------------------------
+  function syncAudioPayload(audioObj) {
+    const a = audioObj && typeof audioObj === "object" ? audioObj : {};
+    currentAudio = {
+      buzz: Array.isArray(a.buzz) ? a.buzz : [],
+      hit: Array.isArray(a.hit) ? a.hit : [],
+      miss: Array.isArray(a.miss) ? a.miss : [],
+      shoot: Array.isArray(a.shoot) ? a.shoot : [],
+    };
+    audioMeta = {
+      defaultPools: a.defaultPools && typeof a.defaultPools === "object"
+        ? {
+            buzz: a.defaultPools.buzz || [],
+            hit: a.defaultPools.hit || [],
+            miss: a.defaultPools.miss || [],
+            shoot: a.defaultPools.shoot || [],
+          }
+        : { ...currentAudio },
+      statePools: a.statePools && typeof a.statePools === "object" ? a.statePools : {},
+      disabledDefaultAudio: Array.isArray(a.disabledDefaultAudio) ? a.disabledDefaultAudio : [],
+      audioStates: Array.isArray(a.audioStates) ? a.audioStates : [],
+      audioStateLabels: a.audioStateLabels && typeof a.audioStateLabels === "object" ? a.audioStateLabels : {},
+      builtinShootEnabled: a.builtinShootEnabled !== false,
+    };
+
+    // Dynamically ensure saved custom regions appear with friendly labels (and remove deleted ones!)
+    if (adminAudioRegionSelect) {
+      const presetVals = new Set(["default", "KL", "TN", "KA", "MH", "AP", "TS", "DL", "GA"]);
+      Array.from(adminAudioRegionSelect.options).forEach((opt) => {
+        if (!presetVals.has(opt.value) && !audioMeta.audioStates.includes(opt.value)) {
+          opt.remove();
+        }
+      });
+      const existingVals = new Set(Array.from(adminAudioRegionSelect.options).map((o) => o.value));
+      audioMeta.audioStates.forEach((st) => {
+        if (!st || st === "default") return;
+        const lbl = audioMeta.audioStateLabels[st] || `${st} (Custom)`;
+        if (!existingVals.has(st)) {
+          const opt = document.createElement("option");
+          opt.value = st;
+          opt.textContent = lbl;
+          adminAudioRegionSelect.appendChild(opt);
+          existingVals.add(st);
+        } else if (!presetVals.has(st)) {
+          const existing = Array.from(adminAudioRegionSelect.options).find((o) => o.value === st);
+          if (existing) existing.textContent = lbl;
+        }
+      });
+      if (!Array.from(adminAudioRegionSelect.options).some((o) => o.value === activeRegion)) {
+        activeRegion = "default";
+      }
+      adminAudioRegionSelect.value = activeRegion;
+    }
+    updateAudioRegionHint();
+  }
+
+  function updateAudioRegionHint() {
+    if (adminAudioDeleteRegionBtn) {
+      adminAudioDeleteRegionBtn.hidden = activeRegion === "default";
+    }
+    if (!audioRegionHint) return;
+    if (activeRegion === "default") {
+      audioRegionHint.textContent = "Editing: Default (All Players) — used for every region unless overridden below.";
+    } else {
+      const label = adminAudioRegionSelect?.selectedOptions?.[0]?.textContent || activeRegion;
+      audioRegionHint.textContent = `Editing: ${label} — players logging in from ${activeRegion} hear these clips (empty categories fall back to Default).`;
+    }
+  }
+
+  adminAudioRegionSelect?.addEventListener("change", () => {
+    activeRegion = adminAudioRegionSelect.value || "default";
+    updateAudioRegionHint();
+    renderAudioList();
+  });
+
+  // Delete entire custom region pack (removes all its audio clips + falls back players to Default!)
+  adminAudioDeleteRegionBtn?.addEventListener("click", async () => {
+    if (activeRegion === "default") return;
+    const label = adminAudioRegionSelect?.selectedOptions?.[0]?.textContent || activeRegion;
+    if (!window.confirm(`Delete the "${label}" audio pack and all its uploaded clips? Players from that region will fall back to Default.`)) return;
+    try {
+      const res = await api(`/api/audio-states/${encodeURIComponent(activeRegion)}`, { method: "DELETE" });
+      const removedCode = activeRegion;
+      activeRegion = "default";
+      syncAudioPayload(res.audio);
+      if (adminAudioRegionSelect) adminAudioRegionSelect.value = "default";
+      updateAudioRegionHint();
+      renderAudioList();
+      await window.GoonGame?.reloadAudio?.();
+      setFeedback(`Deleted region pack ${removedCode} (${res.removedClips || 0} clip(s) removed).`);
+    } catch (err) {
+      setFeedback(err.message, true);
+    }
+  });
+
+  // Lookup any IP address worldwide -> detect exact State/Region & Country -> add & select region pack!
+  async function lookupIpRegion(ip) {
+    // Primary: ipwho.is (HTTPS, free, zero key, clean JSON)
+    try {
+      const r1 = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}`);
+      if (r1.ok) {
+        const d = await r1.json();
+        if (d && d.success !== false && (d.region || d.region_code || d.country)) {
+          return {
+            city: d.city || "",
+            region: d.region || "",
+            regionCode: d.region_code || d.region || "",
+            country: d.country_code || d.country || "",
+          };
+        }
+      }
+    } catch (_) {}
+    // Fallback: ipapi.co
+    const r2 = await fetch(`https://ipapi.co/${encodeURIComponent(ip)}/json/`);
+    if (r2.ok) {
+      const d = await r2.json();
+      if (d && !d.error && (d.region || d.region_code || d.country_name)) {
+        return {
+          city: d.city || "",
+          region: d.region || "",
+          regionCode: d.region_code || d.region || "",
+          country: d.country || d.country_name || "",
+        };
+      }
+    }
+    throw new Error("Could not find a valid state/region for that IP address.");
+  }
+
+  adminAudioIpLookupBtn?.addEventListener("click", async () => {
+    const ip = (adminAudioIpInput?.value || "").trim();
+    if (!ip) {
+      setFeedback("Enter an IP address first (e.g. 103.21.244.0).", true);
+      adminAudioIpInput?.focus();
+      return;
+    }
+    if (adminAudioIpLookupBtn) {
+      adminAudioIpLookupBtn.disabled = true;
+      adminAudioIpLookupBtn.textContent = "Looking up…";
+    }
+    try {
+      const info = await lookupIpRegion(ip);
+      const rawCode = info.regionCode || info.region || info.country;
+      const code = String(rawCode).trim().toUpperCase().replace(/[^A-Z0-9_-]+/g, "_").slice(0, 24);
+      const displayParts = [info.region || info.city, info.country].filter(Boolean);
+      const label = `${displayParts.join(", ")} (${code})`;
+      const res = await api("/api/audio-states", {
+        method: "POST",
+        body: JSON.stringify({ code, label }),
+      });
+      activeRegion = res.code || code;
+      syncAudioPayload(res.audio);
+      if (adminAudioRegionSelect) adminAudioRegionSelect.value = activeRegion;
+      if (adminAudioIpInput) adminAudioIpInput.value = "";
+      updateAudioRegionHint();
+      renderAudioList();
+      const locNote = [info.city, info.region, info.country].filter(Boolean).join(", ");
+      setFeedback(`Found 📍 ${locNote} — added & selected "${activeRegion}"! Upload audio now.`);
+    } catch (err) {
+      setFeedback(err.message || "IP lookup failed.", true);
+    } finally {
+      if (adminAudioIpLookupBtn) {
+        adminAudioIpLookupBtn.disabled = false;
+        adminAudioIpLookupBtn.textContent = "🔍 Find Region";
+      }
+    }
+  });
+  adminAudioIpInput?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      adminAudioIpLookupBtn?.click();
+    }
+  });
+
   catBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
       activeCat = btn.dataset.cat;
@@ -867,20 +1697,72 @@
   });
 
   function renderAudioList() {
-    const list = currentAudio[activeCat] || [];
+    const disabledSet = new Set(audioMeta.disabledDefaultAudio || []);
     adminAudioList.innerHTML = "";
+
+    // Special row for the Built-in Default Shoot Pew/Pop (so admin can disable/enable or replace it!)
+    if (activeRegion === "default" && activeCat === "shoot") {
+      const bRow = document.createElement("div");
+      const bOff = disabledSet.has("builtin://shoot");
+      bRow.className = `audio-item${bOff ? " is-disabled" : ""}`;
+      const bName = document.createElement("span");
+      bName.className = "audio-name";
+      bName.textContent = "Default Pew/Pop Synth";
+      const bTag = document.createElement("span");
+      bTag.className = "badge-builtin";
+      bTag.textContent = bOff ? "OFF" : "DEFAULT";
+      const bActs = document.createElement("div");
+      bActs.className = "audio-item-actions";
+      const bToggle = document.createElement("button");
+      bToggle.type = "button";
+      bToggle.className = "ink-btn mini-btn";
+      bToggle.textContent = bOff ? "Enable" : "Disable";
+      bToggle.title = "Toggle built-in shoot sound when no custom shoot clips exist";
+      bToggle.addEventListener("click", async () => {
+        try {
+          const res = await api("/api/audio/default-toggle", {
+            method: "POST",
+            body: JSON.stringify({ path: "builtin://shoot", disabled: !bOff }),
+          });
+          syncAudioPayload(res.audio);
+          renderAudioList();
+          await window.GoonGame?.reloadAudio?.();
+          setFeedback(bOff ? "Re-enabled default shoot sound." : "Disabled default shoot sound.");
+        } catch (err) {
+          setFeedback(err.message, true);
+        }
+      });
+      bActs.appendChild(bToggle);
+      bRow.appendChild(bName);
+      bRow.appendChild(bTag);
+      bRow.appendChild(bActs);
+      adminAudioList.appendChild(bRow);
+    }
+
+    const list =
+      activeRegion === "default"
+        ? (audioMeta.defaultPools[activeCat] || [])
+        : ((audioMeta.statePools[activeRegion] && audioMeta.statePools[activeRegion][activeCat]) || []);
+
     if (list.length === 0) {
       const empty = document.createElement("p");
       empty.className = "admin-desc small";
-      empty.textContent = `No custom files in audio/${activeCat}/ yet (uses built-in sound).`;
+      empty.textContent =
+        activeRegion === "default"
+          ? `No custom files in default ${activeCat}/ yet.`
+          : `No custom ${activeRegion} clips in ${activeCat}/ yet — players from ${activeRegion} currently hear Default.`;
       adminAudioList.appendChild(empty);
       return;
     }
 
     list.forEach((relPath) => {
-      const name = relPath.split("/").pop();
+      const name = decodeURIComponent(relPath.split("/").pop());
+      const isUploadedBlob = relPath.startsWith("/api/audio/blob") || relPath.startsWith("local://") || relPath.startsWith("data/audio_states/");
+      const isStaticDefault = activeRegion === "default" && !relPath.startsWith("/api/audio/blob") && !relPath.startsWith("local://");
+      const isDisabled = isStaticDefault && disabledSet.has(relPath);
+
       const row = document.createElement("div");
-      row.className = "audio-item";
+      row.className = `audio-item${isDisabled ? " is-disabled" : ""}`;
 
       const nameEl = document.createElement("span");
       nameEl.className = "audio-name";
@@ -888,7 +1770,7 @@
       nameEl.title = relPath;
       row.appendChild(nameEl);
 
-      if (activeCat === "buzz" && name.toLowerCase() === "buzz1.mp3") {
+      if (activeCat === "buzz" && name.toLowerCase() === "buzz1.mp3" && activeRegion === "default") {
         const badge = document.createElement("span");
         badge.className = "badge-first";
         badge.textContent = "FIRST";
@@ -912,33 +1794,146 @@
         }
         adminAudioPreview.play().catch(() => {});
       });
-
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "ink-btn mini-btn";
-      delBtn.textContent = "×";
-      delBtn.title = "Delete audio";
-      delBtn.addEventListener("click", async () => {
-        try {
-          const res = await api(`/api/audio/${activeCat}/${encodeURIComponent(name)}`, { method: "DELETE" });
-          currentAudio = {
-            buzz: res.audio.buzz || [],
-            hit: res.audio.hit || [],
-            miss: res.audio.miss || [],
-            shoot: res.audio.shoot || [],
-          };
-          renderAudioList();
-          await window.GoonGame?.reloadAudio?.();
-          setFeedback(`Deleted ${name}`);
-        } catch (err) {
-          setFeedback(err.message, true);
-        }
-      });
-
       actions.appendChild(playBtn);
-      actions.appendChild(delBtn);
+
+      if (isStaticDefault) {
+        const togBtn = document.createElement("button");
+        togBtn.type = "button";
+        togBtn.className = "ink-btn mini-btn";
+        togBtn.textContent = isDisabled ? "Enable" : "Disable";
+        togBtn.title = isDisabled ? "Re-enable this default clip" : "Disable this default clip";
+        togBtn.addEventListener("click", async () => {
+          try {
+            const res = await api("/api/audio/default-toggle", {
+              method: "POST",
+              body: JSON.stringify({ path: relPath, disabled: !isDisabled }),
+            });
+            syncAudioPayload(res.audio);
+            renderAudioList();
+            await window.GoonGame?.reloadAudio?.();
+            setFeedback(isDisabled ? `Enabled ${name}` : `Disabled ${name}`);
+          } catch (err) {
+            setFeedback(err.message, true);
+          }
+        });
+        actions.appendChild(togBtn);
+      } else if (isUploadedBlob) {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "ink-btn mini-btn";
+        delBtn.textContent = "×";
+        delBtn.title = "Delete audio";
+        delBtn.addEventListener("click", async () => {
+          try {
+            const delUrl =
+              activeRegion === "default"
+                ? `/api/audio/${activeCat}/${encodeURIComponent(name)}`
+                : `/api/audio/state/${encodeURIComponent(activeRegion)}/${activeCat}/${encodeURIComponent(name)}`;
+            const res = await api(delUrl, { method: "DELETE" });
+            syncAudioPayload(res.audio);
+            renderAudioList();
+            await window.GoonGame?.reloadAudio?.();
+            setFeedback(`Deleted ${name}`);
+          } catch (err) {
+            setFeedback(err.message, true);
+          }
+        });
+        actions.appendChild(delBtn);
+      }
+
       row.appendChild(actions);
       adminAudioList.appendChild(row);
+    });
+  }
+
+  // Lightweight pure-JS mono WAV compressor & trimmer (cuts storage ~65-75%, plays on ALL devices including iOS!)
+  function encodeAudioBufferToWav(audioBuf, maxSec, targetSr = 16000) {
+    const srcSr = audioBuf.sampleRate;
+    const outSr = Math.min(srcSr, targetSr);
+    const limitSec = maxSec != null ? maxSec : audioBuf.duration;
+    const totalSamples = Math.min(Math.floor(audioBuf.length), Math.floor(limitSec * srcSr));
+    const ratio = srcSr / outSr;
+    const outLen = Math.max(1, Math.floor(totalSamples / ratio));
+    const chCount = audioBuf.numberOfChannels;
+
+    // Peak-normalize lightly + mix down to mono 16-bit PCM with smooth 20ms tail fade-out
+    let peak = 0.001;
+    for (let i = 0; i < outLen; i += Math.max(1, Math.floor(outLen / 1200))) {
+      const srcIdx = Math.min(totalSamples - 1, Math.floor(i * ratio));
+      let s = 0;
+      for (let c = 0; c < chCount; c++) s += audioBuf.getChannelData(c)[srcIdx] || 0;
+      peak = Math.max(peak, Math.abs(s / chCount));
+    }
+    const gain = peak > 0.05 && peak < 0.9 ? Math.min(1.8, 0.92 / peak) : 1.0;
+
+    const samples = new Int16Array(outLen);
+    const fadeLen = Math.min(outLen, Math.floor(outSr * 0.02));
+    for (let i = 0; i < outLen; i++) {
+      const srcIdx = Math.min(totalSamples - 1, Math.floor(i * ratio));
+      let sum = 0;
+      for (let c = 0; c < chCount; c++) {
+        sum += audioBuf.getChannelData(c)[srcIdx] || 0;
+      }
+      let val = Math.max(-1, Math.min(1, (sum / chCount) * gain));
+      if (i >= outLen - fadeLen) {
+        val *= (outLen - i) / Math.max(1, fadeLen);
+      }
+      samples[i] = val < 0 ? Math.round(val * 0x8000) : Math.round(val * 0x7fff);
+    }
+
+    const wavBuf = new ArrayBuffer(44 + samples.length * 2);
+    const view = new DataView(wavBuf);
+    const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + samples.length * 2, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // Mono
+    view.setUint32(24, outSr, true);
+    view.setUint32(28, outSr * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, "data");
+    view.setUint32(40, samples.length * 2, true);
+    for (let i = 0; i < samples.length; i++) {
+      view.setInt16(44 + i * 2, samples[i], true);
+    }
+    return new Blob([wavBuf], { type: "audio/wav" });
+  }
+
+  function decodeAudioFile(file) {
+    return file.arrayBuffer().then((ab) => {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const ac = new AC();
+      return ac.decodeAudioData(ab.slice(0)).finally(() => ac.close().catch(() => {}));
+    });
+  }
+
+  function promptAudioTrim(catLabel, durationSec, maxSec) {
+    if (!audioTrimModal || !audioTrimMsg) return Promise.resolve("trim");
+    audioTrimMsg.textContent =
+      `This ${catLabel} audio is ${durationSec.toFixed(2)}s long, which is over the ${maxSec.toFixed(2)}s limit. ` +
+      `Replace it with a shorter file, or trim it cleanly to exactly ${maxSec.toFixed(2)}s and save?`;
+    if (audioTrimSaveBtn) audioTrimSaveBtn.textContent = `✂ Trim to ${maxSec.toFixed(2)}s & Save`;
+    audioTrimModal.hidden = false;
+    return new Promise((resolve) => {
+      const done = (choice) => {
+        audioTrimModal.hidden = true;
+        audioTrimSaveBtn?.removeEventListener("click", onTrim);
+        audioTrimReplaceBtn?.removeEventListener("click", onRep);
+        audioTrimCancelBtn?.removeEventListener("click", onCan);
+        audioTrimCancelBtn2?.removeEventListener("click", onCan);
+        resolve(choice);
+      };
+      const onTrim = () => done("trim");
+      const onRep = () => done("replace");
+      const onCan = () => done("cancel");
+      audioTrimSaveBtn?.addEventListener("click", onTrim);
+      audioTrimReplaceBtn?.addEventListener("click", onRep);
+      audioTrimCancelBtn?.addEventListener("click", onCan);
+      audioTrimCancelBtn2?.addEventListener("click", onCan);
     });
   }
 
@@ -947,34 +1942,74 @@
   adminAudioFile.addEventListener("change", async () => {
     const files = Array.from(adminAudioFile.files || []);
     if (!files.length) return;
-    setFeedback(`Uploading ${files.length} audio file(s)…`);
+    adminAudioFile.value = "";
 
+    const maxSec = AUDIO_MAX_SECONDS[activeCat] || null;
+    const catLabels = { buzz: "Buzz", hit: "Hit", miss: "Miss Streak", shoot: "Shoot" };
     let uploaded = 0;
+
     try {
+      let lastSavedSummary = "";
       for (const file of files) {
-        const b64 = await fileToBase64(file);
+        let uploadBlob = file;
+        let uploadName = file.name;
+        const origKB = Math.round(file.size / 1024);
+
+        setFeedback(`Optimizing ${file.name}…`);
+        let decoded = null;
+        try {
+          decoded = await decodeAudioFile(file);
+        } catch (_) {}
+
+        let trimSec = null;
+        if (decoded && maxSec != null && decoded.duration > maxSec + 0.01) {
+          const action = await promptAudioTrim(catLabels[activeCat] || activeCat, decoded.duration, maxSec);
+          if (action === "replace") {
+            setFeedback("Pick a shorter audio file.");
+            setTimeout(() => adminAudioFile.click(), 60);
+            return;
+          }
+          if (action !== "trim") {
+            setFeedback("Upload canceled.");
+            continue;
+          }
+          trimSec = maxSec;
+        }
+
+        // Automatically compress to compact mono audio to save database space!
+        if (decoded) {
+          const targetSr = activeCat === "miss" ? 11025 : 16000;
+          const compressed = encodeAudioBufferToWav(decoded, trimSec, targetSr);
+          // Use compressed blob if smaller OR if we needed to trim it
+          if (trimSec != null || compressed.size < file.size) {
+            uploadBlob = compressed;
+            uploadName = file.name.replace(/\.[^.]+$/, "") + ".wav";
+          }
+          const newKB = Math.round(uploadBlob.size / 1024);
+          lastSavedSummary = ` (${origKB}KB → ${newKB}KB)`;
+        }
+
+        setFeedback(`Uploading ${uploadName} (${activeRegion})${lastSavedSummary}…`);
+        const b64 = await fileToBase64(uploadBlob);
         const res = await api(`/api/audio/${activeCat}`, {
           method: "POST",
           body: JSON.stringify({
-            filename: file.name,
+            filename: uploadName,
             dataBase64: b64,
+            region: activeRegion,
           }),
         });
-        currentAudio = {
-          buzz: res.audio.buzz || [],
-          hit: res.audio.hit || [],
-          miss: res.audio.miss || [],
-          shoot: res.audio.shoot || [],
-        };
+        syncAudioPayload(res.audio);
         uploaded += 1;
       }
       renderAudioList();
       await window.GoonGame?.reloadAudio?.();
-      setFeedback(`Uploaded ${uploaded} clip(s) to audio/${activeCat}/!`);
+      if (uploaded > 0) {
+        const targetLabel = activeRegion === "default" ? "Default" : activeRegion;
+        setFeedback(`Uploaded ${uploaded} clip(s) to ${targetLabel} → ${activeCat}/${lastSavedSummary}!`);
+      }
     } catch (err) {
       setFeedback(err.message, true);
-    } finally {
-      adminAudioFile.value = "";
     }
   });
 
@@ -1132,6 +2167,7 @@
     fctx.save();
     fctx.translate(size / 2 + stPanX, size / 2 + stPanY);
     fctx.rotate((stRot * Math.PI) / 180);
+    if (stMirror) fctx.scale(-1, 1);
     fctx.drawImage(base, (-base.width * drawScale) / 2, (-base.height * drawScale) / 2, base.width * drawScale, base.height * drawScale);
     fctx.restore();
 
@@ -1267,6 +2303,12 @@
   faceRotInput.addEventListener("input", () => {
     stRot = Number(faceRotInput.value) || 0;
     faceRotVal.textContent = `${stRot}°`;
+    renderStickerEditor();
+  });
+
+  faceMirrorBtn?.addEventListener("click", () => {
+    stMirror = !stMirror;
+    faceMirrorBtn.setAttribute("aria-pressed", String(stMirror));
     renderStickerEditor();
   });
 

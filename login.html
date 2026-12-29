@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Login / Sign Up — Goon Shooter</title>
+  <meta name="description" content="Sign in or create your Goon Shooter nickname in seconds to save your 30-level progress, custom face sticker, and global leaderboard rank." />
+  <meta property="og:title" content="Login / Sign Up — Goon Shooter" />
+  <meta property="og:image" content="https://goonshooter.vercel.app/icons/og-cover.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://goonshooter.vercel.app/icons/og-cover.jpg" />
+  <link rel="canonical" href="https://goonshooter.vercel.app/login" />
+  <meta name="theme-color" content="#1e2638" />
+  <link rel="icon" type="image/svg+xml" href="/icons/logo.svg" />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/pages.css?v=6" />
+  <style>
+    .g-mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
+    .g-mode-tab {
+      font-family: var(--font-body); font-weight: 800; font-size: 0.84rem;
+      padding: 8px 10px; border: 2px solid #1e2329; border-radius: 10px;
+      background: #f2eee2; color: #1e2329; cursor: pointer;
+    }
+    .g-mode-tab.active { background: #ffe285; box-shadow: 0 2px 0 rgba(0,0,0,0.25); }
+    .g-email-pill {
+      display: inline-block; font-size: 0.78rem; font-weight: 800;
+      background: #e9f2fc; color: #1f4f85; border: 1.5px solid #9dc0ea;
+      border-radius: 999px; padding: 3px 10px; margin-bottom: 10px;
+    }
+  </style>
+</head>
+<body data-content-page="login">
+  <header class="pg-nav">
+    <div class="pg-nav-inner">
+      <a class="pg-brand" href="/"><img src="/icons/logo.svg" alt="Goon Shooter logo" width="30" height="30" /><span>Goon Shooter</span></a>
+      <nav class="pg-links">
+        <a href="/">Home</a>
+        <a href="/leaderboard" class="hide-sm">Leaderboard</a>
+        <a href="/play" class="pg-btn primary nav-cta">▶ Play</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="pg-auth-wrap">
+    <div class="pg-note-card">
+      <div class="pg-tape" aria-hidden="true"></div>
+      <h1 id="loginPageTitle" style="font-family:var(--font-display);margin:0 0 6px;font-size:1.6rem;">Player Login</h1>
+
+      <!-- Default Login View -->
+      <div id="standardLoginView">
+        <p id="loginPageSubtitle" style="margin:0 0 14px;color:var(--ink-soft);font-size:0.9rem;font-weight:700;">
+          New nickname? You'll be signed up automatically! Returning? Jump right back into your saved level.
+        </p>
+
+        <div id="googleBtnWrap" hidden style="margin-bottom:10px;">
+          <div id="googleBtnSlot" style="display:flex;justify-content:center;"></div>
+          <div class="pg-divider">or use a nickname</div>
+        </div>
+
+        <form id="pgLoginForm" novalidate>
+          <label class="pg-field">
+            <span id="loginNickLabel">Nickname *</span>
+            <input id="pgNick" type="text" maxlength="32" autocomplete="username" placeholder="Any fun nickname..." required />
+          </label>
+          <label class="pg-field">
+            <span id="loginPassLabel">Password (optional)</span>
+            <input id="pgPass" type="password" autocomplete="current-password" placeholder="Leave blank to use 1234" />
+            <small id="loginPassHint">No password? We'll use <strong>1234</strong> as your password.</small>
+          </label>
+          <p id="pgErr" class="pg-err" aria-live="polite"></p>
+          <p id="pgOk" class="pg-ok" aria-live="polite"></p>
+          <button id="loginSubmitBtn" type="submit" class="pg-btn primary big full">Play Goon Shooter</button>
+        </form>
+      </div>
+
+      <!-- Google Setup View: Choose New Nickname OR Link Existing Account -->
+      <div id="googleSetupView" hidden>
+        <p id="gSetupMsg" style="margin:0 0 8px;color:var(--ink-soft);font-size:0.86rem;font-weight:700;">
+          Almost done! Finish connecting your Google account:
+        </p>
+        <span id="gEmailPill" class="g-email-pill"></span>
+
+        <div class="g-mode-tabs">
+          <button type="button" id="gTabCreate" class="g-mode-tab active">New Player</button>
+          <button type="button" id="gTabLink" class="g-mode-tab">Have a Nickname?</button>
+        </div>
+
+        <form id="gCreateForm" novalidate>
+          <label class="pg-field">
+            <span>Pick Your Nickname *</span>
+            <input id="gNewNick" type="text" maxlength="32" placeholder="Choose a unique nickname..." required />
+            <small>Any fun nickname works — shown on the leaderboard.</small>
+          </label>
+          <p id="gCreateErr" class="pg-err" aria-live="polite"></p>
+          <button type="submit" class="pg-btn primary big full">Create Account &amp; Play</button>
+        </form>
+
+        <form id="gLinkForm" hidden novalidate>
+          <p style="margin:0 0 10px;color:var(--ink-soft);font-size:0.84rem;font-weight:700;">
+            Enter your existing nickname &amp; password once to keep all your levels, faces, and rank!
+          </p>
+          <label class="pg-field">
+            <span>Existing Nickname *</span>
+            <input id="gLinkNick" type="text" maxlength="32" autocomplete="username" placeholder="Your current nickname" required />
+          </label>
+          <label class="pg-field">
+            <span>Existing Password</span>
+            <input id="gLinkPass" type="password" autocomplete="current-password" placeholder="Leave blank if it's 1234" />
+          </label>
+          <p id="gLinkErr" class="pg-err" aria-live="polite"></p>
+          <button type="submit" class="pg-btn primary big full">Link Google &amp; Continue</button>
+        </form>
+
+        <button type="button" id="gCancelSetup" class="pg-btn sm full" style="margin-top:10px;">← Back</button>
+      </div>
+
+      <p style="margin:14px 0 0;font-size:0.78rem;color:var(--ink-soft);text-align:center;">
+        By playing you agree to our <a href="/terms" style="color:var(--blue);font-weight:800;">Terms</a> &amp; <a href="/privacy" style="color:var(--blue);font-weight:800;">Privacy Policy</a>.
+      </p>
+    </div>
+  </main>
+
+  <script>
+    (async () => {
+      const stdView = document.getElementById("standardLoginView");
+      const setupView = document.getElementById("googleSetupView");
+      const form = document.getElementById("pgLoginForm");
+      const nick = document.getElementById("pgNick");
+      const pass = document.getElementById("pgPass");
+      const errEl = document.getElementById("pgErr");
+      const okEl = document.getElementById("pgOk");
+
+      const gEmailPill = document.getElementById("gEmailPill");
+      const gTabCreate = document.getElementById("gTabCreate");
+      const gTabLink = document.getElementById("gTabLink");
+      const gCreateForm = document.getElementById("gCreateForm");
+      const gLinkForm = document.getElementById("gLinkForm");
+      const gNewNick = document.getElementById("gNewNick");
+      const gLinkNick = document.getElementById("gLinkNick");
+      const gLinkPass = document.getElementById("gLinkPass");
+      const gCreateErr = document.getElementById("gCreateErr");
+      const gLinkErr = document.getElementById("gLinkErr");
+      const gCancelSetup = document.getElementById("gCancelSetup");
+      let pendingCredential = "";
+
+      function showSetupMode(mode) {
+        const isCreate = mode === "create";
+        gTabCreate.classList.toggle("active", isCreate);
+        gTabLink.classList.toggle("active", !isCreate);
+        gCreateForm.hidden = !isCreate;
+        gLinkForm.hidden = isCreate;
+        gCreateErr.textContent = "";
+        gLinkErr.textContent = "";
+      }
+
+      gTabCreate.addEventListener("click", () => showSetupMode("create"));
+      gTabLink.addEventListener("click", () => showSetupMode("link"));
+      gCancelSetup.addEventListener("click", () => {
+        pendingCredential = "";
+        setupView.hidden = true;
+        stdView.hidden = false;
+      });
+
+      // Already logged in? Send straight to /play!
+      try {
+        const me = await (await fetch("/api/auth/me", { credentials: "same-origin" })).json();
+        if (me && me.user) {
+          okEl.textContent = `Signed in as ${me.user.username}! Heading to the game…`;
+          setTimeout(() => (location.href = "/play"), 350);
+          return;
+        }
+      } catch (_) {}
+
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        errEl.textContent = "";
+        okEl.textContent = "";
+        const u = nick.value.trim();
+        if (!u) {
+          errEl.textContent = "Please enter a nickname to play!";
+          nick.focus();
+          return;
+        }
+        try {
+          const resp = await fetch("/api/auth/login", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username: u, password: pass.value }),
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.error || "Could not sign in.");
+          okEl.textContent = data.created ? "Account created! Starting game…" : "Welcome back! Starting game…";
+          location.href = "/play";
+        } catch (err) {
+          errEl.textContent = err.message || "Could not sign in.";
+        }
+      });
+
+      gCreateForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        gCreateErr.textContent = "";
+        try {
+          const resp = await fetch("/api/auth/google", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ credential: pendingCredential, mode: "create", nickname: gNewNick.value.trim() }),
+          });
+          const d = await resp.json();
+          if (!resp.ok) throw new Error(d.error || "Could not create account.");
+          location.href = "/play";
+        } catch (e) {
+          gCreateErr.textContent = e.message;
+        }
+      });
+
+      gLinkForm.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        gLinkErr.textContent = "";
+        try {
+          const resp = await fetch("/api/auth/google", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              credential: pendingCredential,
+              mode: "link",
+              linkUsername: gLinkNick.value.trim(),
+              linkPassword: gLinkPass.value,
+            }),
+          });
+          const d = await resp.json();
+          if (!resp.ok) throw new Error(d.error || "Could not link account.");
+          location.href = "/play";
+        } catch (e) {
+          gLinkErr.textContent = e.message;
+        }
+      });
+
+      // Automatically show Sign in with Google when GOOGLE_CLIENT_ID is configured!
+      try {
+        const cfg = await (await fetch("/api/public/auth-config")).json();
+        if (cfg && cfg.googleEnabled && cfg.googleClientId) {
+          const s = document.createElement("script");
+          s.src = "https://accounts.google.com/gsi/client";
+          s.async = true;
+          s.defer = true;
+          s.onload = () => {
+            if (!window.google || !window.google.accounts) return;
+            window.google.accounts.id.initialize({
+              client_id: cfg.googleClientId,
+              callback: async (response) => {
+                errEl.textContent = "";
+                try {
+                  const r = await fetch("/api/auth/google", {
+                    method: "POST",
+                    credentials: "same-origin",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ credential: response.credential }),
+                  });
+                  const d = await r.json();
+                  if (!r.ok) throw new Error(d.error || "Google sign-in failed.");
+                  if (d.needsSetup) {
+                    pendingCredential = response.credential;
+                    gEmailPill.textContent = d.googleEmail || "Google account verified";
+                    const sm = document.getElementById("gSetupMsg");
+                    if (sm && d.message) sm.textContent = d.message;
+                    gNewNick.value = d.suggestedName || "";
+                    if (d.suggestLink) gLinkNick.value = d.suggestedName || "";
+                    stdView.hidden = true;
+                    setupView.hidden = false;
+                    showSetupMode(d.suggestLink ? "link" : "create");
+                    return;
+                  }
+                  location.href = "/play";
+                } catch (e) {
+                  errEl.textContent = e.message;
+                }
+              },
+            });
+            document.getElementById("googleBtnWrap").hidden = false;
+            window.google.accounts.id.renderButton(document.getElementById("googleBtnSlot"), {
+              theme: "outline",
+              size: "large",
+              width: 300,
+              shape: "pill",
+            });
+          };
+          document.head.appendChild(s);
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <script src="/site-content-loader.js?v=7"></script>
+</body>
+</html>

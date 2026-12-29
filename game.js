@@ -98,6 +98,17 @@
   const notifCloseBtn = document.getElementById("notifCloseBtn");
   const notifList = document.getElementById("notifList");
   const adminQuickBtn = document.getElementById("adminQuickBtn");
+  const guideBtn = document.getElementById("guideBtn");
+  const rankChangePopup = document.getElementById("rankChangePopup");
+  const rankChangeIcon = document.getElementById("rankChangeIcon");
+  const rankChangeTitle = document.getElementById("rankChangeTitle");
+  const rankChangeSub = document.getElementById("rankChangeSub");
+  const tutorialBar = document.getElementById("tutorialBar");
+  const tutTitle = document.getElementById("tutTitle");
+  const tutDesc = document.getElementById("tutDesc");
+  const tutSkipBtn = document.getElementById("tutSkipBtn");
+  const tutorialDoneModal = document.getElementById("tutorialDoneModal");
+  const tutPlayNowBtn = document.getElementById("tutPlayNowBtn");
   const hudMenuBtn = document.getElementById("hudMenuBtn");
   const hudMenuPopover = document.getElementById("hudMenuPopover");
   const hudMenuDot = document.getElementById("hudMenuDot");
@@ -144,6 +155,13 @@
   const profileRoleVal = document.getElementById("profileRoleVal");
   const profileBestVal = document.getElementById("profileBestVal");
   const profileLogoutBtn = document.getElementById("profileLogoutBtn");
+  const profileDeleteBtn = document.getElementById("profileDeleteBtn");
+  const deleteAccountModal = document.getElementById("deleteAccountModal");
+  const deleteAccCloseBtn = document.getElementById("deleteAccCloseBtn");
+  const deleteAccCancelBtn = document.getElementById("deleteAccCancelBtn");
+  const deleteAccInput = document.getElementById("deleteAccInput");
+  const deleteAccConfirmBtn = document.getElementById("deleteAccConfirmBtn");
+  const deleteAccError = document.getElementById("deleteAccError");
   const playerNotice = document.getElementById("playerNotice");
   const playerLoginModal = document.getElementById("playerLoginModal");
   const playerLoginForm = document.getElementById("playerLoginForm");
@@ -179,6 +197,27 @@
   };
   let faceStickerImg = null;
   let loadedFaceSrc = null;
+  let activeFaceScale = 1.05;
+  const profileCustomFaceBtn = document.getElementById("profileCustomFaceBtn");
+  const playerFaceModal = document.getElementById("playerFaceModal");
+  const pfCloseBtn = document.getElementById("pfCloseBtn");
+  const pfStickerCanvas = document.getElementById("pfStickerCanvas");
+  const pfCtx = pfStickerCanvas ? pfStickerCanvas.getContext("2d") : null;
+  const pfFileInput = document.getElementById("pfFileInput");
+  const pfPickBtn = document.getElementById("pfPickBtn");
+  const pfMirrorBtn = document.getElementById("pfMirrorBtn");
+  const pfZoomInput = document.getElementById("pfZoomInput");
+  const pfZoomVal = document.getElementById("pfZoomVal");
+  const pfRotInput = document.getElementById("pfRotInput");
+  const pfRotVal = document.getElementById("pfRotVal");
+  const pfShapeSelect = document.getElementById("pfShapeSelect");
+  const pfBorderInput = document.getElementById("pfBorderInput");
+  const pfBorderVal = document.getElementById("pfBorderVal");
+  const pfScaleInput = document.getElementById("pfScaleInput");
+  const pfScaleVal = document.getElementById("pfScaleVal");
+  const pfSaveBtn = document.getElementById("pfSaveBtn");
+  const pfResetBtn = document.getElementById("pfResetBtn");
+  const pfFeedback = document.getElementById("pfFeedback");
 
   // Responsive viewport state
   let width = 800;
@@ -216,8 +255,28 @@
 
   // Live Top-3 Leaderboard Rank (gives in-game crown/cape/headband/cap; lost immediately when overtaken!)
   let myLiveRank = null; // 1 | 2 | 3 | null
+  let liveRankInitialized = false;
+  let rankPopupTimer = null;
+  let rankPopupFadeTimer = null;
   let rankSyncTimer = null;
   let overtakeToastTimer = null;
+  const TUTORIAL_KEY_PREFIX = "gs_tutorial_done_v2_";
+  const SEEN_ANN_KEY_PREFIX = "gs_seen_anns_v2_";
+  function getTutorialKey() {
+    const k = currentPlayer ? String(currentPlayer.accountId || currentPlayer.username || "").trim().toLowerCase() : "";
+    return k ? `${TUTORIAL_KEY_PREFIX}${k}` : `${TUTORIAL_KEY_PREFIX}guest`;
+  }
+  function getSeenAnnKey() {
+    const k = currentPlayer ? String(currentPlayer.accountId || currentPlayer.username || "").trim().toLowerCase() : "";
+    return k ? `${SEEN_ANN_KEY_PREFIX}${k}` : `${SEEN_ANN_KEY_PREFIX}guest`;
+  }
+  let tutorial = {
+    active: false,
+    step: 0, // 0=off, 1=lead shot, 2=tap Zap power, 3=shoot with Zap
+    vx: 135,
+    mqDir: 1,
+    respawnTimer: 0,
+  };
   const SEEN_ANN_KEY = "gs_seen_anns_v1";
   const CLEARED_ANN_KEY_PREFIX = "gs_cleared_anns_v1_";
   const MAX_NOTIFS = 7;
@@ -246,8 +305,11 @@
   let stormGustTimer = 3.2;
   let stormGustActive = 0; // 0..1 wind surge intensity (Theme 6)
   let stormGustDir = 1; // +1 right, -1 left
-  // Stackable streak-earned superpower charges (NO cooldowns!)
-  let powerCharges = { slow: 1, magnet: 0, flash: 0, zap: 0 };
+  // Stackable streak-earned superpower charges (NO cooldowns! Carry across levels; max 5 per type!)
+  // Hierarchy: #1 Aim (magnet, L16) > #2 Coil (slow, L11) > #3 Flash (flash, L6) > #4 Zap (zap, L1 starter)
+  let powerCharges = { slow: 0, magnet: 0, flash: 0, zap: 1 };
+  let isReplayMode = false;
+  let replayReturnProgress = null;
   let armedPowers = { slow: false, magnet: false, flash: false, zap: false };
   let activeEncounterPowers = { slow: false, magnet: false, flash: false, zap: false };
   let slowFlybyProgress = 0; // tracks stretched slow-mo flyby cleanly
@@ -305,8 +367,20 @@
     return getCurrentBlueprint().theme;
   }
 
+  let adminSessionActive = false;
+
   function isAdminPlayer() {
-    return Boolean(currentPlayer && currentPlayer.role === "admin");
+    return Boolean(adminSessionActive);
+  }
+
+  function setAdminSession(active) {
+    adminSessionActive = Boolean(active);
+    if (adminSessionActive) {
+      window.GoonAPI?.ensureAdminScript?.().catch(() => {});
+    }
+    if (adminQuickBtn) adminQuickBtn.hidden = !adminSessionActive;
+    updatePowersHud();
+    updateStageMetaHud();
   }
 
   function isPowerCutActive() {
@@ -352,6 +426,7 @@
     phaseOffset: 0,
     speedFactor: 0, // 0..1 instantaneous Doppler zoom intensity
     escaped: false,
+    audioEnded: false,
     shotsLeft: 2, // STRICTLY 2 bullets per mosquito / swarm boss wave!
   };
 
@@ -647,10 +722,21 @@
       overlaySubtitle.textContent = `Listen for the buzz… hit ${levelTarget} mosquitoes to clear Level ${level}!`;
     }
 
-    // Load or clear WhatsApp-style cutout face sticker (never append ?v= to data: URLs)
-    if (serverConfig.faceSticker) {
-      const raw = String(serverConfig.faceSticker);
-      const src = raw.startsWith("data:") ? raw : `${raw}?v=${serverConfig.faceVersion || 1}`;
+    // Apply active face sticker: player's OWN custom face ALWAYS takes priority over admin default!
+    syncActiveFaceSticker();
+    updateHud();
+  }
+
+  function syncActiveFaceSticker() {
+    const playerFace = currentPlayer && currentPlayer.customFace ? String(currentPlayer.customFace) : "";
+    const adminFace = serverConfig && serverConfig.faceSticker ? String(serverConfig.faceSticker) : "";
+    const chosenRaw = playerFace || adminFace;
+    activeFaceScale = playerFace
+      ? Math.max(0.5, Math.min(2.0, Number(currentPlayer.customFaceScale) || 1.05))
+      : Math.max(0.5, Math.min(2.0, Number(serverConfig.faceScale) || 1.05));
+
+    if (chosenRaw) {
+      const src = chosenRaw.startsWith("data:") ? chosenRaw : `${chosenRaw}?v=${serverConfig.faceVersion || 1}`;
       if (src !== loadedFaceSrc) {
         loadedFaceSrc = src;
         const img = new Image();
@@ -666,8 +752,6 @@
       loadedFaceSrc = null;
       faceStickerImg = null;
     }
-
-    updateHud();
   }
 
   async function fetchServerConfig() {
@@ -692,18 +776,39 @@
     stopBtn.disabled = !running;
 
     levelBadge.textContent = `LVL ${level}`;
-    const pct = Math.round(getProgressRatio() * 100);
-    meterFill.style.width = `${pct}%`;
-    meterFill.classList.toggle("warm", pct >= 40 && pct < 80);
-    meterFill.classList.toggle("hot", pct >= 80);
+    const bpHud = getCurrentBlueprint();
+    const isBossFight = running && Boolean(bpHud.boss || mosquitoes.some((mq) => mq.variant === "boss"));
     if (meterBar) {
-      meterBar.classList.toggle("warm-glow", pct >= 40 && pct < 80);
-      meterBar.classList.toggle("hot-glow", pct >= 80);
+      meterBar.classList.toggle("boss-mode", isBossFight);
     }
-    meterText.textContent = `${levelHits} / ${levelTarget}`;
-    if (meterTrack) {
-      meterTrack.setAttribute("aria-valuemax", String(levelTarget));
-      meterTrack.setAttribute("aria-valuenow", String(levelHits));
+    if (isBossFight) {
+      const remaining = Math.max(0, levelTarget - levelHits);
+      const hpPct = Math.max(0, Math.min(100, (remaining / Math.max(1, levelTarget)) * 100));
+      levelBadge.textContent = `LVL ${level} • 👑 ${bpHud.bossName || "BOSS"}`;
+      meterFill.style.width = `${hpPct}%`;
+      meterFill.classList.remove("warm", "hot");
+      if (meterBar) {
+        meterBar.classList.remove("warm-glow", "hot-glow");
+      }
+      meterText.textContent = `${remaining} / ${levelTarget}`;
+      if (meterTrack) {
+        meterTrack.setAttribute("aria-valuemax", String(levelTarget));
+        meterTrack.setAttribute("aria-valuenow", String(remaining));
+      }
+    } else {
+      const pct = Math.round(getProgressRatio() * 100);
+      meterFill.style.width = `${pct}%`;
+      meterFill.classList.toggle("warm", pct >= 40 && pct < 80);
+      meterFill.classList.toggle("hot", pct >= 80);
+      if (meterBar) {
+        meterBar.classList.toggle("warm-glow", pct >= 40 && pct < 80);
+        meterBar.classList.toggle("hot-glow", pct >= 80);
+      }
+      meterText.textContent = `${levelHits} / ${levelTarget}`;
+      if (meterTrack) {
+        meterTrack.setAttribute("aria-valuemax", String(levelTarget));
+        meterTrack.setAttribute("aria-valuenow", String(levelHits));
+      }
     }
     updateAmmoHud();
     updateStageMetaHud();
@@ -790,18 +895,8 @@
       }
     }
 
-    // Static top-center Boss Health Bar (does NOT move with the boss!)
-    if (bossHpBar && bossHpName && bossHpNums && bossHpFill) {
-      const showBossBar = running && Boolean(bp.boss || mosquitoes.some((mq) => mq.variant === "boss"));
-      bossHpBar.hidden = !showBossBar;
-      if (showBossBar) {
-        const remaining = Math.max(0, levelTarget - levelHits);
-        const pctBoss = Math.max(0, Math.min(100, (remaining / Math.max(1, levelTarget)) * 100));
-        bossHpName.textContent = `👑 ${bp.bossName || `Boss Lv.${level}`}`;
-        bossHpNums.textContent = `${remaining} / ${levelTarget}`;
-        bossHpFill.style.width = `${pctBoss}%`;
-      }
-    }
+    // Unified Boss Health Bar lives directly inside #meterBar now (no duplicate bar!).
+    if (bossHpBar) bossHpBar.hidden = true;
   }
 
   function updatePowersHud() {
@@ -869,6 +964,19 @@
   }
 
   function triggerPower(id) {
+    if (tutorial.active) {
+      if (tutorial.step === 2 && id === "zap") {
+        powerBtns.zap?.classList.remove("tutorial-pulse");
+        zapNextShot = true;
+        activeEncounterPowers.zap = true;
+        tutorial.step = 3;
+        if (tutTitle) tutTitle.textContent = "Step 2/2 — Fire Your Zap Shot!";
+        if (tutDesc) tutDesc.textContent = "Aim near the golden lead ring & shoot — feel the wider electric blast!";
+        spawnTutorialMosquito();
+        updatePowersHud();
+      }
+      return;
+    }
     if (!running) return;
     const def = getLevelsApi()?.POWERS?.[id];
     if (!def) return;
@@ -886,7 +994,8 @@
 
     if (activeEncounterPowers[id]) return;
     if (!infP && (Number(powerCharges[id]) || 0) <= 0) {
-      showPlayerNotice(`Hit 2 in a row to earn ${def.icon} ${def.label}!`, 1800);
+      const req = getStreakRequiredForLevel(level);
+      showPlayerNotice(`Hit ${req} in a row to earn ${def.icon} ${def.label}!`, 1800);
       return;
     }
 
@@ -935,13 +1044,40 @@
     }
   }
 
+  function getStreakRequiredForLevel(lvl = level) {
+    return Number(lvl) <= 10 ? 3 : 2;
+  }
+
+  function getMaxPowerCap(target = levelTarget) {
+    // Max 5 of the same power when level target is 10+ (scales down proportionally for lower targets)
+    return Math.max(1, Math.min(5, Math.ceil((Math.max(1, Number(target) || 10) / 10) * 5)));
+  }
+
   function grantStreakPowerReward() {
     const unlocked = getUnlockedPowerIds();
     const powers = getLevelsApi()?.POWERS || {};
+    const cap = getMaxPowerCap(levelTarget);
+    const req = getStreakRequiredForLevel(level);
+
+    // Filter to powers that still have room under the per-type cap
+    const available = unlocked.filter((id) => (Number(powerCharges[id]) || 0) < cap);
+    if (available.length === 0) {
+      showRewardBanner("✨", `${hitStreak}-HIT STREAK!`, `All Powers at MAX (${cap})!`, false, 1050);
+      burstCelebrationParticles(width * 0.5, height * 0.42);
+      return;
+    }
+
     if (unlocked.length <= 1) {
-      // Theme 1 (only Coil unlocked): automatically grant +1 Coil (stackable!) with brief freeze animation
-      powerCharges.slow = (Number(powerCharges.slow) || 0) + 1;
-      showRewardBanner("🌀", `${hitStreak}-HIT STREAK!`, `+1 Coil Earned (now ×${powerCharges.slow})`, false, 1150);
+      const onlyId = unlocked[0];
+      const def = powers[onlyId] || { icon: "⚡", label: "Zap" };
+      powerCharges[onlyId] = Math.min(cap, (Number(powerCharges[onlyId]) || 0) + 1);
+      showRewardBanner(
+        def.icon,
+        `${hitStreak}-HIT STREAK!`,
+        `+1 ${def.label} Earned (×${powerCharges[onlyId]}/${cap})`,
+        false,
+        1150
+      );
       burstCelebrationParticles(width * 0.5, height * 0.42);
       updatePowersHud();
       return;
@@ -950,7 +1086,7 @@
     choiceReason = "streak";
     pendingChoiceCount += 1;
     rewardPauseTimer = 0.85;
-    showRewardBanner("🔥", `${hitStreak}-HIT STREAK!`, "Choose +1 Superpower!", false, 950);
+    showRewardBanner("🔥", `${hitStreak}-HIT STREAK!`, `Choose +1 Superpower! (${req}-hit streak)`, false, 950);
     burstCelebrationParticles(width * 0.5, height * 0.42);
     renderPowerChoicePicker();
   }
@@ -963,30 +1099,51 @@
     }
     const powers = getLevelsApi()?.POWERS || {};
     const unlocked = getUnlockedPowerIds();
+    const cap = getMaxPowerCap(levelTarget);
+    const req = getStreakRequiredForLevel(level);
+    // Keep picker ordered by hierarchy (#1 Aim -> #2 Coil -> #3 Flash -> #4 Zap)
+    const ordered = unlocked
+      .slice()
+      .sort((a, b) => ((powers[a]?.rank || 9) - (powers[b]?.rank || 9)));
+
+    const anyRoom = ordered.some((id) => (Number(powerCharges[id]) || 0) < cap);
+    if (!anyRoom) {
+      pendingChoiceCount = 0;
+      powerChoiceBar.hidden = true;
+      showPlayerNotice(`All powers are at MAX (${cap}/${cap})!`, 1800);
+      return;
+    }
+
     if (powerChoiceTitle) {
       if (choiceReason === "boss") {
-        powerChoiceTitle.textContent = `👑 Boss Prep! Pick ${pendingChoiceCount} Power${pendingChoiceCount === 1 ? "" : "s"}:`;
+        powerChoiceTitle.textContent = `👑 Boss Prep! Pick ${pendingChoiceCount} Power${pendingChoiceCount === 1 ? "" : "s"} (Max ${cap}):`;
       } else {
         powerChoiceTitle.textContent =
           pendingChoiceCount > 1
-            ? `🔥 Streak Reward! Pick +1 Power (${pendingChoiceCount} left):`
-            : `🔥 2-Hit Streak! Pick +1 Power:`;
+            ? `🔥 Streak Reward! Pick +1 Power (${pendingChoiceCount} left, Max ${cap}):`
+            : `🔥 ${req}-Hit Streak! Pick +1 Power (Max ${cap}):`;
       }
     }
     powerChoiceBtns.innerHTML = "";
-    unlocked.forEach((id) => {
+    ordered.forEach((id) => {
       const def = powers[id];
       if (!def) return;
+      const cur = Number(powerCharges[id]) || 0;
+      const isFull = cur >= cap;
       const b = document.createElement("button");
       b.type = "button";
       b.className = "power-choice-btn";
-      b.textContent = `${def.icon} ${def.label} (×${Number(powerCharges[id]) || 0})`;
-      b.title = def.shortDesc || def.name;
+      b.disabled = isFull;
+      b.textContent = isFull
+        ? `${def.icon} ${def.label} (MAX)`
+        : `${def.icon} ${def.label} (×${cur}/${cap})`;
+      b.title = isFull ? `Maximum ${cap} held` : (def.shortDesc || def.name);
       b.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        powerCharges[id] = (Number(powerCharges[id]) || 0) + 1;
+        if ((Number(powerCharges[id]) || 0) >= cap) return;
+        powerCharges[id] = Math.min(cap, (Number(powerCharges[id]) || 0) + 1);
         pendingChoiceCount = Math.max(0, pendingChoiceCount - 1);
-        showPlayerNotice(`+1 ${def.icon} ${def.name} (now ×${powerCharges[id]})!`, 1800);
+        showPlayerNotice(`+1 ${def.icon} ${def.name} (×${powerCharges[id]}/${cap})!`, 1800);
         if (pendingChoiceCount === 0) {
           spawnTimer = Math.max(0.45, spawnTimer);
         }
@@ -1048,6 +1205,7 @@
     encounter.audioLevel = 0;
     encounter.speedFactor = 0;
     encounter.escaped = false;
+    encounter.audioEnded = false;
     encounter.shotsLeft = 2;
     activeEncounterPowers = { slow: false, magnet: false, flash: false, zap: false };
     slowFlybyProgress = 0;
@@ -1061,6 +1219,10 @@
   }
 
   function persistProgress(snapshot, immediate = false) {
+    // Protect furthest campaign progress when retrying an earlier won level from Profile!
+    if (isReplayMode && replayReturnProgress && Number(snapshot.level) < Number(replayReturnProgress.level)) {
+      return;
+    }
     savedProgress = {
       level: Math.max(1, Number(snapshot.level) || 1),
       levelHits: Math.max(0, Number(snapshot.levelHits) || 0),
@@ -1080,7 +1242,8 @@
     } catch (_) {}
 
     const now = performance.now();
-    if (!immediate && now - lastProgressSaveMs < 900) return;
+    // Smart write batching: localStorage updates immediately; server flushes on Stop / level clear / pagehide / 30s!
+    if (!immediate && now - lastProgressSaveMs < 30000) return;
     lastProgressSaveMs = now;
 
     if (currentPlayer && window.GoonAPI?.request) {
@@ -1090,6 +1253,17 @@
       }).catch(() => {});
     }
   }
+
+  // Safety flush on tab close / app switch so player progress is never lost
+  window.addEventListener("pagehide", () => {
+    if (!currentPlayer || !savedProgress) return;
+    try {
+      const payload = JSON.stringify({ ...savedProgress, updatedAt: Math.floor(Date.now() / 1000) });
+      if (navigator.sendBeacon && !window.GoonAPI?.isStaticMode?.()) {
+        navigator.sendBeacon("/api/player/progress", new Blob([payload], { type: "application/json" }));
+      }
+    } catch (_) {}
+  });
 
   function loadLocalProgress() {
     try {
@@ -1151,9 +1325,17 @@
     }
   }
 
-  function beginLevel(lvl, { resetTotalScore = false, resumeState = null } = {}) {
+  function beginLevel(lvl, { resetTotalScore = false, resumeState = null, fromProfileRetry = false } = {}) {
     sound.unlock();
-    level = Math.max(1, lvl);
+    const targetLvl = Math.max(1, lvl);
+    if (fromProfileRetry && savedProgress && Number(savedProgress.level) > targetLvl) {
+      isReplayMode = true;
+      replayReturnProgress = { ...savedProgress };
+    } else {
+      isReplayMode = false;
+      replayReturnProgress = null;
+    }
+    level = targetLvl;
     levelTarget = getTargetForLevel(level);
 
     if (resumeState) {
@@ -1175,6 +1357,8 @@
         mosquitoesMissed = 0;
         flyingTissues = [];
         floorTissues = [];
+        // Fresh Level 1 start: begin with 1 starter Zap (#4 power)
+        powerCharges = { slow: 0, magnet: 0, flash: 0, zap: 1 };
       }
     }
 
@@ -1207,13 +1391,15 @@
     strikesMax = bp.strikes || 0;
     strikesLeft = strikesMax;
     if (bp.unlockThemeBanner && !resumeState) {
-      if (level === 6) {
-        if (powerCharges.magnet < 1) powerCharges.magnet = 1;
-        if (powerCharges.flash < 1) powerCharges.flash = 1;
-      } else if (level === 11) {
-        if (powerCharges.zap < 1) powerCharges.zap = 1;
+      const capNow = getMaxPowerCap(levelTarget);
+      if (level === 6 && powerCharges.flash < 1) {
+        powerCharges.flash = Math.min(capNow, 1);
+      } else if (level === 11 && powerCharges.slow < 1) {
+        powerCharges.slow = Math.min(capNow, 1);
+      } else if (level === 16 && powerCharges.magnet < 1) {
+        powerCharges.magnet = Math.min(capNow, 1);
       }
-      showPlayerNotice(`✨ ${bp.unlockThemeBanner}`, 2200);
+      showPlayerNotice(`✨ ${bp.unlockThemeBanner}`, 2400);
     }
 
     running = true;
@@ -1293,11 +1479,19 @@
   }
 
   function startNextLevel() {
+    if (isReplayMode && replayReturnProgress) {
+      const ret = replayReturnProgress;
+      isReplayMode = false;
+      replayReturnProgress = null;
+      savedProgress = ret;
+      continueSavedGame();
+      return;
+    }
     beginLevel(level + 1, { resetTotalScore: false });
   }
 
   function replayCurrentLevel() {
-    beginLevel(level, { resetTotalScore: false });
+    beginLevel(level, { resetTotalScore: false, fromProfileRetry: isReplayMode });
   }
 
   function completeLevel() {
@@ -1354,6 +1548,10 @@
     } else if ((levelShots > 0 && levelHits / levelShots >= 0.32) || levelMissed <= 5) {
       stars = 2;
     }
+    if (currentPlayer) {
+      currentPlayer.highestLevel = Math.max(Number(currentPlayer.highestLevel) || 0, level);
+      currentPlayer.levelsCompleted = (Number(currentPlayer.levelsCompleted) || 0) + 1;
+    }
     trackPlayerActivity("level_complete", level, {
       stars,
       hits: levelHits,
@@ -1383,11 +1581,20 @@
     statAccuracy.textContent = `${acc}%`;
     summaryStats.hidden = false;
 
-    nextLevelBtn.textContent = `Level ${level + 1} →`;
-    nextLevelBtn.hidden = false;
-    if (continueBtn) continueBtn.hidden = true;
-    overlayStartBtn.hidden = false;
-    overlayStartBtn.textContent = "Replay Level";
+    if (isReplayMode && replayReturnProgress) {
+      nextLevelBtn.textContent = `Back to Lvl ${replayReturnProgress.level} →`;
+      nextLevelBtn.hidden = false;
+      if (continueBtn) continueBtn.hidden = true;
+      overlayStartBtn.hidden = false;
+      overlayStartBtn.textContent = `Retry Level ${level}`;
+      overlayStartBtn.dataset.mode = "replay";
+    } else {
+      nextLevelBtn.textContent = `Level ${level + 1} →`;
+      nextLevelBtn.hidden = false;
+      if (continueBtn) continueBtn.hidden = true;
+      overlayStartBtn.hidden = false;
+      overlayStartBtn.textContent = "Replay Level";
+    }
     overlayStartBtn.dataset.mode = "replay";
     overlay.classList.remove("hidden");
 
@@ -1618,6 +1825,7 @@
     encounter.audioLevel = 0;
     encounter.speedFactor = 0;
     encounter.escaped = false;
+    encounter.audioEnded = false;
 
     // Optional faint Decoy Ghost Buzz on higher levels (rewards listening!)
     if (bp.decoyChance > 0 && !decoyPending && Math.random() < bp.decoyChance) {
@@ -1641,9 +1849,16 @@
         useFirstBuzz,
         onEnded: () => {
           if (!running || myToken !== encounterToken) return;
-          if (mosquitoes.length > 0) {
-            mosquitoes = [];
-            recordMiss();
+          // NEVER vanish a mosquito mid-flight if audio finishes early (e.g., Coil slow-mo)!
+          if (encounter.phase === "flyby" && mosquitoes.length > 0) {
+            encounter.audioEnded = true;
+            return;
+          }
+          if (encounter.phase === "approach") {
+            encounter.phase = "flyby";
+            encounter.audioEnded = true;
+            spawnFlybyMosquito();
+            return;
           }
           encounter.phase = "idle";
           encounter.speedFactor = 0;
@@ -1768,7 +1983,197 @@
     updatePowersHud();
   }
 
+  function startTutorial() {
+    tutorial.active = true;
+    tutorial.step = 1;
+    tutorial.respawnTimer = 0;
+    running = false;
+    sound.stopMosquitoTaunt();
+    resetEncounter();
+    mosquitoes = [];
+    projectiles = [];
+    splats = [];
+    popups = [];
+    particles = [];
+    zapNextShot = false;
+    activeEncounterPowers = { slow: false, magnet: false, flash: false, zap: false };
+    powerCharges = { ...powerCharges, zap: Math.max(1, Number(powerCharges.zap) || 0) };
+    overlay?.classList.add("hidden");
+    if (tutorialDoneModal) tutorialDoneModal.hidden = true;
+    if (tutorialBar) tutorialBar.hidden = false;
+    if (tutTitle) tutTitle.textContent = "Step 1/2 — Shoot AHEAD of the Mosquito!";
+    if (tutDesc) tutDesc.textContent = "Don't wait until it's on your aim line. Aim at the yellow dashed ring ahead & shoot!";
+    if (powerDock) powerDock.hidden = true;
+    powerBtns.zap?.classList.remove("tutorial-pulse");
+    spawnTutorialMosquito();
+  }
+
+  function spawnTutorialMosquito() {
+    const m = getSceneMetrics();
+    const goRight = Math.random() < 0.5;
+    const baseY = Math.max(110, Math.min(height * 0.42, m.mattressTop - 135 * m.scale));
+    tutorial.mqDir = goRight ? 1 : -1;
+    const spd = Math.max(95, Math.min(185, width * 0.24));
+    tutorial.vx = spd * tutorial.mqDir;
+    mosquitoes = [
+      {
+        id: Math.random(),
+        variant: "normal",
+        isTutorial: true,
+        hp: 1,
+        maxHp: 1,
+        scoreVal: 0,
+        x: goRight ? -38 : width + 38,
+        y: baseY,
+        baseY,
+        dir: tutorial.mqDir,
+        r: Math.max(20, 24 * m.scale),
+        wingPhase: 0,
+        tauntText: tutorial.step === 3 ? "ZAP ME!" : "LEAD IT!",
+        seed: 77,
+      },
+    ];
+  }
+
+  function endTutorial(completed = false) {
+    tutorial.active = false;
+    tutorial.step = 0;
+    mosquitoes = [];
+    projectiles = [];
+    zapNextShot = false;
+    activeEncounterPowers = { slow: false, magnet: false, flash: false, zap: false };
+    powerBtns.zap?.classList.remove("tutorial-pulse");
+    if (tutorialBar) tutorialBar.hidden = true;
+    if (powerDock) powerDock.hidden = true;
+    try {
+      localStorage.setItem(getTutorialKey(), "1");
+    } catch (_) {}
+    if (completed && tutorialDoneModal) {
+      tutorialDoneModal.hidden = false;
+    } else {
+      overlay?.classList.remove("hidden");
+      renderIdleOverlayFromProgress();
+      updateHud();
+    }
+  }
+
+  function drawTutorialGuide(m) {
+    if (!tutorial.active || mosquitoes.length === 0) return;
+    const mq = mosquitoes[0];
+    if (!mq) return;
+    // Compute exact realistic lead spot using the real bullet speed!
+    const tip = getBumpTip(m);
+    const desktopBoost = width >= 760 ? Math.min(1.68, 1 + (width - 600) / 880) : 1.0;
+    const speed = 980 * Math.max(0.85, m.scale) * desktopBoost;
+    const dist = Math.hypot(mq.x - tip.x, mq.y - tip.y);
+    const travelTime = Math.min(0.85, dist / Math.max(320, speed));
+    const leadX = Math.max(30, Math.min(width - 30, mq.x + tutorial.vx * travelTime));
+    const leadY = mq.y;
+    const pulse = 1 + Math.sin(elapsed * 8) * 0.1;
+
+    ctx.save();
+    // Subtle connector arrow from mosquito -> lead ring
+    setInk("rgba(255, 226, 133, 0.75)", 2.2, [5, 5]);
+    ctx.beginPath();
+    ctx.moveTo(mq.x, mq.y);
+    ctx.lineTo(leadX, leadY);
+    ctx.stroke();
+
+    // Pulsing golden dashed lead-target circle
+    ctx.strokeStyle = "#ffd34d";
+    ctx.lineWidth = 2.8;
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath();
+    ctx.arc(leadX, leadY, 26 * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = "rgba(255, 211, 77, 0.14)";
+    ctx.fill();
+
+    // Tiny crisp label
+    ctx.font = "900 11px Nunito, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#ffe285";
+    ctx.fillText("AIM HERE!", leadX, leadY - 34 * pulse);
+    ctx.restore();
+  }
+
+  function showRankChangePopup(prevRank, nextRank) {
+    if (!rankChangePopup || !rankChangeIcon || !rankChangeTitle || !rankChangeSub) return;
+    if (prevRank === nextRank) return;
+    const flairMap = getLevelsApi()?.RANK_FLAIR || {};
+    const enteredOrClimbed =
+      nextRank != null && (prevRank == null || nextRank < prevRank);
+
+    rankChangePopup.className = "rank-change-popup";
+    if (enteredOrClimbed) {
+      const f = flairMap[nextRank] || { icon: "🏆", title: `#${nextRank}` };
+      rankChangePopup.classList.add("gain", `r${nextRank}`);
+      rankChangeIcon.textContent = f.icon;
+      rankChangeTitle.textContent = `You're #${nextRank} ${f.title}!`;
+      rankChangeSub.textContent =
+        nextRank === 1
+          ? "Royal Crown, Velvet Cape & Aviators equipped!"
+          : nextRank === 2
+          ? "Silver Headband & Medal equipped!"
+          : "Bronze Street Cap & Shield equipped!";
+    } else {
+      rankChangePopup.classList.add("loss");
+      rankChangeIcon.textContent = nextRank != null ? "📊" : "🤝";
+      if (nextRank != null) {
+        const f = flairMap[nextRank] || { title: `#${nextRank}` };
+        rankChangeTitle.textContent = `Rank Updated — Now #${nextRank}`;
+        rankChangeSub.textContent = `Wearing ${f.title} gear. One great run reclaims #${prevRank}!`;
+      } else {
+        rankChangeTitle.textContent = `Left Top 3 (was #${prevRank})`;
+        rankChangeSub.textContent = "Great run! A sharp comeback puts your gear right back on.";
+      }
+    }
+
+    rankChangePopup.hidden = false;
+    clearTimeout(rankPopupTimer);
+    clearTimeout(rankPopupFadeTimer);
+    rankPopupTimer = setTimeout(() => {
+      if (!rankChangePopup) return;
+      rankChangePopup.classList.add("is-hiding");
+      rankPopupFadeTimer = setTimeout(() => {
+        rankChangePopup.classList.remove("is-hiding");
+        rankChangePopup.hidden = true;
+      }, 340);
+    }, 3200);
+  }
+
   function fireShot(targetX, targetY) {
+    if (tutorial.active) {
+      if (tutorial.step !== 1 && tutorial.step !== 3) return;
+      if (typeof targetX === "number" && typeof targetY === "number") {
+        updateAimFromPoint(targetX, targetY);
+      }
+      const mTut = getSceneMetrics();
+      const tipTut = getBumpTip(mTut);
+      const dBoost = width >= 760 ? Math.min(1.68, 1 + (width - 600) / 880) : 1.0;
+      const spdTut = 980 * Math.max(0.85, mTut.scale) * dBoost;
+      const isZapTut = tutorial.step === 3;
+      projectiles.push({
+        x: tipTut.x,
+        y: tipTut.y,
+        prevX: tipTut.x,
+        prevY: tipTut.y,
+        vx: Math.cos(aimAngle) * spdTut,
+        vy: Math.sin(aimAngle) * spdTut,
+        speed: spdTut,
+        r: (isZapTut ? 14 : 7.5) * mTut.scale,
+        zapMaxR: isZapTut ? (width < 720 ? 38 : 58) * mTut.scale : 0,
+        isZap: isZapTut,
+        isTutorial: true,
+        life: 1.8,
+        seed: Math.floor(Math.random() * 500),
+      });
+      recoil = 1;
+      sound.playGunShot();
+      return;
+    }
     if (!running) return;
     if (typeof targetX === "number" && typeof targetY === "number") {
       updateAimFromPoint(targetX, targetY);
@@ -1819,6 +2224,7 @@
     const homingBoost = isHoming ? 1.25 : 1.0;
     const speed = 980 * Math.max(0.85, m.scale) * desktopBoost * levelSpeedScale * darkBoost * homingBoost;
 
+    const isMobileZap = width < 720;
     projectiles.push({
       x: tip.x,
       y: tip.y,
@@ -1827,7 +2233,8 @@
       vx: Math.cos(aimAngle) * speed,
       vy: Math.sin(aimAngle) * speed,
       speed,
-      r: (isZap ? 26 : 7.5) * m.scale,
+      r: (isZap ? 14 : 7.5) * m.scale,
+      zapMaxR: isZap ? (isMobileZap ? 38 : 58) * m.scale : 0,
       isZap,
       homing: isHoming,
       life: 1.8,
@@ -1891,6 +2298,22 @@
     return Math.hypot(cx - (x1 + t * dx), cy - (y1 + t * dy));
   }
 
+  let bestScoreSyncTimer = null;
+  function queueBestScoreSync(newBest) {
+    if (!currentPlayer || !window.GoonAPI?.request) return;
+    currentPlayer.bestScore = newBest;
+    if (bestScoreSyncTimer) return;
+    bestScoreSyncTimer = setTimeout(() => {
+      bestScoreSyncTimer = null;
+      if (currentPlayer && window.GoonAPI?.request) {
+        window.GoonAPI.request("/api/player/score", {
+          method: "POST",
+          body: JSON.stringify({ score: best }),
+        }).catch(() => {});
+      }
+    }, 2500);
+  }
+
   function handleHit(mq) {
     hitStreak += 1;
     const streakBonus = hitStreak >= 3 ? 1 : 0;
@@ -1901,12 +2324,7 @@
     if (score > best) {
       best = score;
       localStorage.setItem(STORAGE_KEY, String(best));
-      if (currentPlayer && window.GoonAPI?.request) {
-        window.GoonAPI.request("/api/player/score", {
-          method: "POST",
-          body: JSON.stringify({ score: best }),
-        }).catch(() => {});
-      }
+      queueBestScoreSync(best);
     }
     hitFlash = 1;
     headExpression = "smug";
@@ -1967,24 +2385,58 @@
       });
     }
 
-    // Drop a fallen normal mosquito onto the OPEN FLOOR beside the bed (never on stickman/bed!)
+    // Pick a realistic scattered floor X that avoids piling onto existing items
+    function pickScatteredX(minX, maxX, preferredX, spreadHalf, existingItems, minGap) {
+      const lo = Math.min(minX, maxX);
+      const hi = Math.max(minX, maxX);
+      if (hi - lo <= 12) return lo;
+      const winLo = Math.max(lo, preferredX - spreadHalf);
+      const winHi = Math.min(hi, preferredX + spreadHalf);
+      let bestX = winLo + Math.random() * Math.max(1, winHi - winLo);
+      let bestNearest = -1;
+      for (let attempt = 0; attempt < 18; attempt++) {
+        // Mostly scatter within the natural spread window, occasionally a bit wider inside bounds
+        const useFull = attempt >= 12;
+        const a = useFull ? lo : winLo;
+        const b = useFull ? hi : winHi;
+        const cand = a + Math.random() * Math.max(1, b - a);
+        let nearest = 99999;
+        for (const it of existingItems) {
+          if (!it || it.fading) continue;
+          const d = Math.abs(cand - (it.targetX != null ? it.targetX : it.x));
+          if (d < nearest) nearest = d;
+        }
+        if (nearest >= minGap) return cand;
+        if (nearest > bestNearest) {
+          bestNearest = nearest;
+          bestX = cand;
+        }
+      }
+      return bestX;
+    }
+
+    // Drop a fallen normal mosquito scattered realistically on the floor (never stacked on one pixel!)
     const m = getSceneMetrics();
     lastKillPos = { x: mq.x, y: mq.y };
     if (mq.variant !== "boss") {
-      // Compute exact fall duration so the dead mosquito ALWAYS lands visibly on the open floor beside the bed!
-      const onBed = mq.x >= m.bedLeft - 24 && mq.x <= m.bedRight + 24;
-      const goRight = mq.x >= (m.bedLeft + m.bedRight) * 0.5;
       const rightOpen = width - m.bedRight;
       const leftOpen = m.bedLeft;
+      const existingMosqs = [...floorBodies, ...fallingBodies];
+      const mqMinGap = 34 * Math.max(0.85, m.scale);
       let targetX;
-      if (!onBed) {
-        targetX = Math.max(30, Math.min(width - 30, mq.x));
-      } else if ((goRight && rightOpen > 56) || leftOpen <= 56) {
-        targetX = Math.min(width - 30, m.bedRight + 24 + Math.random() * Math.max(16, rightOpen - 60));
+      if (rightOpen < 62 && leftOpen < 62) {
+        // Narrow mobile viewport: scatter across the visible floor strip (not jammed into one corner!)
+        const pref = Math.max(30, Math.min(width - 30, mq.x + (Math.random() - 0.5) * 90));
+        targetX = pickScatteredX(28, width - 28, pref, width * 0.34, existingMosqs, mqMinGap);
       } else {
-        targetX = Math.max(30, m.bedLeft - 24 - Math.random() * Math.max(16, leftOpen - 60));
+        // Desktop / tablet: scatter across open floor on whichever side is closest (with occasional opposite side)
+        const useRight = (mq.x >= (m.bedLeft + m.bedRight) * 0.5 && rightOpen >= 62) || leftOpen < 62;
+        const zLo = useRight ? m.bedRight + 22 : 28;
+        const zHi = useRight ? width - 28 : m.bedLeft - 22;
+        const pref = Math.max(zLo, Math.min(zHi, mq.x));
+        targetX = pickScatteredX(zLo, zHi, pref, Math.max(85, (zHi - zLo) * 0.65), existingMosqs, mqMinGap);
       }
-      const landBY = m.floorY - 11 * Math.max(0.85, m.scale);
+      const landBY = m.floorY - (6 + Math.random() * 11) * Math.max(0.85, m.scale);
       const dyFall = Math.max(60, landBY - mq.y);
       const gBody = 860 * Math.max(0.85, m.scale);
       const vyStart = -90 * m.scale;
@@ -1993,6 +2445,7 @@
       fallingBodies.push({
         x: mq.x,
         y: mq.y,
+        targetX,
         vx: (targetX - mq.x) / fallTime,
         vy: vyStart,
         grav: gBody,
@@ -2006,23 +2459,25 @@
       });
     }
 
-    // Drop a big, realistic crumpled tissue paper ball right below the stickman's hand!
+    // Drop a crumpled tissue paper ball scattered naturally under the hand/bed (no piling!)
     const tip = getBumpTip(m);
     const gripDist = tip.len * 0.48;
     const startX = m.pivotX + Math.cos(aimAngle) * gripDist;
     const startY = m.pivotY + Math.sin(aimAngle) * gripDist;
-    const targetFloorX = Math.max(
-      m.bedLeft + 26 * m.scale,
-      Math.min(m.bedRight - 36 * m.scale, startX + (Math.random() - 0.5) * 58 * m.scale)
-    );
-    const flightTime = 0.56 + Math.random() * 0.14;
+    const existingTissues = [...floorTissues, ...flyingTissues];
+    const tissueMinX = Math.max(24, m.bedLeft + 18 * m.scale);
+    const tissueMaxX = Math.min(width - 24, m.bedRight - 22 * m.scale);
+    const tissueSpread = Math.max(92 * m.scale, (tissueMaxX - tissueMinX) * 0.42);
+    const targetFloorX = pickScatteredX(tissueMinX, tissueMaxX, startX, tissueSpread, existingTissues, 30 * Math.max(0.82, m.scale));
+    const flightTime = 0.56 + Math.random() * 0.16;
     const grav = 640 * Math.max(0.85, m.scale);
-    const landY = m.floorY - (6 + Math.random() * 10) * m.scale;
+    const landY = m.floorY - (4 + Math.random() * 14) * m.scale;
     const vx = (targetFloorX - startX) / flightTime;
     const vy = (landY - startY - 0.5 * grav * flightTime * flightTime) / flightTime - 25 * m.scale;
     flyingTissues.push({
       x: startX,
       y: startY,
+      targetX: targetFloorX,
       vx,
       vy,
       grav,
@@ -2048,8 +2503,9 @@
       }
     }
 
-    // Every 2-hit streak earns +1 stackable superpower (auto-grants Coil in Theme 1, player chooses in Theme 2+!)
-    if (hitStreak > 0 && hitStreak % 2 === 0 && levelHits < levelTarget) {
+    // Streak power reward: every 3 consecutive hits on Levels 1–10, every 2 hits after Level 10!
+    const streakReq = getStreakRequiredForLevel(level);
+    if (hitStreak > 0 && hitStreak % streakReq === 0 && levelHits < levelTarget) {
       grantStreakPowerReward();
     }
 
@@ -2111,6 +2567,81 @@
     }
 
     // Tick decoy cue & update powers HUD
+    // Tutorial practice mosquito step update (never affects real stats/progress!)
+    if (tutorial.active) {
+      if (mosquitoes.length > 0) {
+        const mq = mosquitoes[0];
+        mq.x += tutorial.vx * dt;
+        mq.y = mq.baseY + Math.sin(elapsed * 2.5) * 8;
+        mq.wingPhase += dt * 42;
+        if ((tutorial.mqDir > 0 && mq.x > width + 48) || (tutorial.mqDir < 0 && mq.x < -48)) {
+          spawnTutorialMosquito();
+        }
+      } else if (tutorial.respawnTimer > 0) {
+        tutorial.respawnTimer -= dt;
+        if (tutorial.respawnTimer <= 0 && (tutorial.step === 1 || tutorial.step === 3)) {
+          spawnTutorialMosquito();
+        }
+      }
+
+      for (let i = projectiles.length - 1; i >= 0; i--) {
+        const p = projectiles[i];
+        p.prevX = p.x;
+        p.prevY = p.y;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.life -= dt;
+        if (p.isZap && p.zapMaxR > p.r) {
+          p.r = Math.min(p.zapMaxR, p.r + 360 * Math.max(0.8, getSceneMetrics().scale) * dt);
+        }
+        let hit = false;
+        for (let j = mosquitoes.length - 1; j >= 0; j--) {
+          const mq = mosquitoes[j];
+          const dist = pointToSegmentDist(mq.x, mq.y, p.prevX, p.prevY, p.x, p.y);
+          if (dist <= mq.r + p.r + (p.isZap ? 6 : 14)) {
+            mosquitoes.splice(j, 1);
+            sound.playHit();
+            splats.push({ x: mq.x, y: mq.y, r: mq.r * 1.35, dir: mq.dir, life: 0.9, maxLife: 0.9, seed: 11, rot: 0 });
+            burstCelebrationParticles(mq.x, mq.y, ["#ffe285", "#ffffff", "#38bdf8"]);
+            hit = true;
+            if (tutorial.step === 1) {
+              tutorial.step = 2;
+              if (tutTitle) tutTitle.textContent = "Step 2/2 — Tap ⚡ Zap Power!";
+              if (tutDesc) tutDesc.textContent = "Nice lead shot! Now tap the glowing Zap button below (or press 4).";
+              if (powerDock) powerDock.hidden = false;
+              Object.entries(powerBtns).forEach(([pid, btn]) => {
+                if (!btn) return;
+                btn.classList.toggle("locked", pid !== "zap");
+                btn.disabled = pid !== "zap";
+                const cd = btn.querySelector(".power-cd");
+                if (pid === "zap" && cd) cd.textContent = "×1";
+              });
+              powerBtns.zap?.classList.add("tutorial-pulse");
+            } else if (tutorial.step === 3) {
+              endTutorial(true);
+            }
+            break;
+          }
+        }
+        if (hit || p.life <= 0 || p.x < -60 || p.x > width + 60 || p.y < -60 || p.y > height + 60) {
+          projectiles.splice(i, 1);
+        }
+      }
+      // Update splats & particles smoothly during tutorial
+      for (let i = splats.length - 1; i >= 0; i--) {
+        splats[i].life -= dt;
+        if (splats[i].life <= 0) splats.splice(i, 1);
+      }
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const pt = particles[i];
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+        pt.life -= dt;
+        if (pt.life <= 0) particles.splice(i, 1);
+      }
+      return;
+    }
+
     if (running) {
       // Decoy Ghost Buzz cue
       if (decoyTimer > 0) {
@@ -2283,8 +2814,9 @@
           const span = Math.max(0.25, encounter.exitTime - encounter.enterTime);
           const slowScale = getDynamicSlowScale();
           let u;
-          if (slowScale < 1.0) {
-            // Truly dramatic dynamic slow-mo! Decouple from raw audio clock while Coil is active
+          if (slowScale < 1.0 || encounter.audioEnded) {
+            // Decouple from audio clock during Coil slow-mo OR after audio ends so mosquito
+            // always crosses smoothly to the opposite edge of the screen before disappearing!
             slowFlybyProgress += (dt / span) * slowScale;
             u = slowFlybyProgress;
           } else {
@@ -2338,7 +2870,10 @@
             mosquitoes = [];
             activeEncounterPowers = { slow: false, magnet: false, flash: false, zap: false };
             recordMiss(didAttempt);
-            encounter.phase = "tail";
+            encounter.phase = encounter.audioEnded ? "idle" : "tail";
+            if (encounter.audioEnded) {
+              spawnTimer = 0.85 + Math.random() * 1.3;
+            }
             encounter.speedFactor = 0;
             updateAmmoHud();
             updatePowersHud();
@@ -2373,12 +2908,19 @@
         p.y += p.vy * dt;
         p.life -= dt;
 
+        // Electric Racket Zap expands briskly into a helpful easier-shot ring (not guaranteed like Aim!)
+        if (p.isZap && p.zapMaxR > p.r) {
+          const mNow = getSceneMetrics();
+          p.r = Math.min(p.zapMaxR, p.r + 360 * Math.max(0.8, mNow.scale) * dt);
+        }
+
         let hit = false;
         for (let j = mosquitoes.length - 1; j >= 0; j--) {
           const mq = mosquitoes[j];
-          // Slightly generous touch-friendly hitbox for the fast Doppler zoom
+          // Generous touch-friendly hitbox (tighter extra pad on Zap so you still have to aim!)
           const dist = pointToSegmentDist(mq.x, mq.y, p.prevX, p.prevY, p.x, p.y);
-          if (dist <= mq.r + p.r + 14) {
+          const pad = p.isZap ? 6 : 14;
+          if (dist <= mq.r + p.r + pad) {
             mosquitoes.splice(j, 1);
             handleHit(mq);
             hit = true;
@@ -3256,7 +3798,7 @@
       : 0;
 
     if (faceStickerImg) {
-      const faceScale = Math.max(0.6, Math.min(1.8, Number(serverConfig.faceScale) || 1.05));
+      const faceScale = Math.max(0.6, Math.min(1.8, Number(activeFaceScale) || 1.05));
       const stickerSize = headR * 2.55 * faceScale;
       const headTilt = levelCompleted
         ? Math.sin(elapsed * 12) * 0.14
@@ -3423,126 +3965,253 @@
     // (If someone overtakes you, your crown/cape/headband/cap disappears immediately!)
     // ---------------------------------------------------------
     if (myLiveRank === 1) {
-      // #1 KING SNIPER: Golden Cape Collar + Gold Sunglasses + Shimmering Royal Crown!
+      // #1 KING SNIPER: Shimmering Royal 3D Crown + Ermine Velvet Cape + Reflective Gold Aviators + Orbiting Sparkles!
       ctx.save();
-      // Aura ring behind head
-      const kingAura = ctx.createRadialGradient(headX, headY, headR * 0.6, headX, headY, headR * 2.1);
-      kingAura.addColorStop(0, "rgba(255, 211, 56, 0.36)");
+      const kingAura = ctx.createRadialGradient(headX, headY, headR * 0.55, headX, headY, headR * 2.25);
+      kingAura.addColorStop(0, "rgba(255, 211, 56, 0.42)");
+      kingAura.addColorStop(0.6, "rgba(255, 190, 40, 0.14)");
       kingAura.addColorStop(1, "rgba(255, 211, 56, 0)");
       ctx.fillStyle = kingAura;
       ctx.beginPath();
-      ctx.arc(headX, headY, headR * 2.1, 0, Math.PI * 2);
+      ctx.arc(headX, headY, headR * 2.25, 0, Math.PI * 2);
       ctx.fill();
 
-      // Royal red/gold cape trim peeking near neck/blanket shoulder
-      ctx.fillStyle = "#b91c1c";
+      // Orbiting golden sparkles
+      for (let sp = 0; sp < 4; sp++) {
+        const sa = elapsed * 1.8 + sp * (Math.PI * 0.5);
+        const sx = headX + Math.cos(sa) * headR * 1.48;
+        const sy = headY - headR * 0.25 + Math.sin(sa) * headR * 0.95;
+        const sr = (1.6 + Math.sin(elapsed * 6 + sp) * 0.8) * scale;
+        ctx.fillStyle = "#fff8c5";
+        ctx.beginPath();
+        ctx.arc(sx, sy, Math.max(0.8, sr), 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Royal velvet crimson cape draped across neck/shoulder with ermine fur collar & gold clasp
+      const capeGrad = ctx.createLinearGradient(headX, headY + headR * 0.4, blanketLeft + 34 * scale, mattressTop + 10 * scale);
+      capeGrad.addColorStop(0, "#dc2626");
+      capeGrad.addColorStop(0.55, "#991b1b");
+      capeGrad.addColorStop(1, "#5c0b10");
+      ctx.fillStyle = capeGrad;
       ctx.beginPath();
-      ctx.moveTo(headX + headR * 0.45, headY + headR * 0.55);
-      ctx.lineTo(blanketLeft + 18 * scale, mattressTop - 10 * scale);
-      ctx.lineTo(blanketLeft + 10 * scale, mattressTop + 6 * scale);
-      ctx.lineTo(headX + headR * 0.15, headY + headR * 0.92);
+      ctx.moveTo(headX + headR * 0.35, headY + headR * 0.55);
+      ctx.quadraticCurveTo(blanketLeft + 26 * scale, mattressTop - 16 * scale, blanketLeft + 34 * scale, mattressTop + 8 * scale);
+      ctx.lineTo(blanketLeft + 4 * scale, mattressTop + 12 * scale);
+      ctx.lineTo(headX + headR * 0.08, headY + headR * 0.96);
       ctx.closePath();
       ctx.fill();
       setInk("#ffd338", 2.0);
       ctx.stroke();
+      // White ermine fur trim + tiny dark spots
+      ctx.fillStyle = "#fffdf6";
+      ctx.beginPath();
+      ctx.ellipse(headX + headR * 0.3, headY + headR * 0.86, 13 * scale, 5.2 * scale, 0.25, 0, Math.PI * 2);
+      ctx.fill();
+      setInk("#cbd5e1", 1.1);
+      ctx.stroke();
+      ctx.fillStyle = "#ffd338";
+      ctx.beginPath();
+      ctx.arc(headX + headR * 0.52, headY + headR * 0.82, 3.6 * scale, 0, Math.PI * 2);
+      ctx.fill();
 
-      // Sleek gold-trimmed sunglasses (only on drawn stickman face, skip over photo sticker)
+      // Reflective Gold Aviator Sunglasses (only on drawn stickman face, skip over photo sticker)
       if (!faceStickerImg) {
-        ctx.fillStyle = "#1e2329";
-        ctx.fillRect(headX + headR * 0.04, headY - headR * 0.25, headR * 0.34, headR * 0.22);
-        ctx.fillRect(headX + headR * 0.44, headY - headR * 0.25, headR * 0.34, headR * 0.22);
+        const lensY = headY - headR * 0.22;
+        const lGrad = ctx.createLinearGradient(0, lensY, 0, lensY + headR * 0.28);
+        lGrad.addColorStop(0, "#1e293b");
+        lGrad.addColorStop(0.55, "#090d16");
+        lGrad.addColorStop(1, "#334155");
+        [headX + headR * 0.02, headX + headR * 0.44].forEach((lx) => {
+          ctx.fillStyle = lGrad;
+          ctx.beginPath();
+          ctx.roundRect(lx, lensY, headR * 0.38, headR * 0.25, [3 * scale, 3 * scale, 7 * scale, 7 * scale]);
+          ctx.fill();
+          setInk("#ffd338", 1.9);
+          ctx.stroke();
+          // Lens specular diagonal glint
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+          ctx.lineWidth = 1.4 * scale;
+          ctx.beginPath();
+          ctx.moveTo(lx + 3 * scale, lensY + 3 * scale);
+          ctx.lineTo(lx + 7 * scale, lensY + 8 * scale);
+          ctx.stroke();
+        });
         setInk("#ffd338", 2.0);
-        ctx.strokeRect(headX + headR * 0.04, headY - headR * 0.25, headR * 0.34, headR * 0.22);
-        ctx.strokeRect(headX + headR * 0.44, headY - headR * 0.25, headR * 0.34, headR * 0.22);
         ctx.beginPath();
-        ctx.moveTo(headX + headR * 0.38, headY - headR * 0.16);
-        ctx.lineTo(headX + headR * 0.44, headY - headR * 0.16);
+        ctx.moveTo(headX + headR * 0.4, lensY + headR * 0.08);
+        ctx.lineTo(headX + headR * 0.44, lensY + headR * 0.08);
         ctx.stroke();
       }
 
-      // Golden doodle Crown with gems perched on top of head!
-      const cy = headY - headR * 1.02 + hypeShake;
-      const cw = headR * 1.28;
-      const ch = headR * 0.72;
-      ctx.fillStyle = "#ffd338";
+      // 3D-shaded Royal Metallic Gold Crown with velvet inner cushion & jeweled band!
+      const cy = headY - headR * 0.98 + hypeShake;
+      const cw = headR * 1.42;
+      const ch = headR * 0.84;
+      // Velvet inner crown cap
+      ctx.fillStyle = "#991b1b";
+      ctx.beginPath();
+      ctx.ellipse(headX, cy - ch * 0.25, cw * 0.42, ch * 0.48, 0, Math.PI, 0);
+      ctx.fill();
+      // Gold body gradient
+      const crownGrad = ctx.createLinearGradient(headX - cw * 0.55, cy - ch, headX + cw * 0.55, cy);
+      crownGrad.addColorStop(0, "#f59e0b");
+      crownGrad.addColorStop(0.35, "#fff3b0");
+      crownGrad.addColorStop(0.65, "#ffd338");
+      crownGrad.addColorStop(1, "#b45309");
+      ctx.fillStyle = crownGrad;
       ctx.beginPath();
       ctx.moveTo(headX - cw * 0.5, cy);
-      ctx.lineTo(headX - cw * 0.58, cy - ch * 0.95);
-      ctx.lineTo(headX - cw * 0.18, cy - ch * 0.45);
-      ctx.lineTo(headX, cy - ch * 1.15);
-      ctx.lineTo(headX + cw * 0.18, cy - ch * 0.45);
-      ctx.lineTo(headX + cw * 0.58, cy - ch * 0.95);
+      ctx.lineTo(headX - cw * 0.62, cy - ch * 0.92);
+      ctx.lineTo(headX - cw * 0.22, cy - ch * 0.46);
+      ctx.lineTo(headX, cy - ch * 1.18);
+      ctx.lineTo(headX + cw * 0.22, cy - ch * 0.46);
+      ctx.lineTo(headX + cw * 0.62, cy - ch * 0.92);
       ctx.lineTo(headX + cw * 0.5, cy);
       ctx.closePath();
       ctx.fill();
-      setInk("#7a4a00", 2.2);
+      setInk("#713f12", 2.0);
       ctx.stroke();
-      // Crown gems
+      // Pearl tips & jewel band
+      [
+        [headX - cw * 0.62, cy - ch * 0.94, 2.5],
+        [headX, cy - ch * 1.2, 3.0],
+        [headX + cw * 0.62, cy - ch * 0.94, 2.5],
+      ].forEach(([px, py, pr]) => {
+        ctx.fillStyle = "#fffdf6";
+        ctx.beginPath(); ctx.arc(px, py, pr * scale, 0, Math.PI * 2); ctx.fill();
+      });
       ctx.fillStyle = "#ef4444";
-      ctx.beginPath(); ctx.arc(headX, cy - ch * 0.34, 2.8 * scale, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(headX, cy - ch * 0.28, 3.1 * scale, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = "#3b82f6";
-      ctx.beginPath(); ctx.arc(headX - cw * 0.32, cy - ch * 0.26, 2.1 * scale, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.arc(headX + cw * 0.32, cy - ch * 0.26, 2.1 * scale, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(headX - cw * 0.3, cy - ch * 0.24, 2.2 * scale, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#22c55e";
+      ctx.beginPath(); ctx.arc(headX + cw * 0.3, cy - ch * 0.24, 2.2 * scale, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
     } else if (myLiveRank === 2) {
-      // #2 SILVER SWATTER: Sleek Silver Headband with fluttering ribbon + Star Medal!
+      // #2 SILVER SWATTER: Brushed Metallic Headband + Twin Fluttering Ribbons + Silk-Strap Silver Medal!
       ctx.save();
-      const sAura = ctx.createRadialGradient(headX, headY, headR * 0.7, headX, headY, headR * 1.85);
-      sAura.addColorStop(0, "rgba(191, 219, 254, 0.32)");
+      const sAura = ctx.createRadialGradient(headX, headY, headR * 0.65, headX, headY, headR * 2.0);
+      sAura.addColorStop(0, "rgba(191, 219, 254, 0.38)");
       sAura.addColorStop(1, "rgba(191, 219, 254, 0)");
       ctx.fillStyle = sAura;
       ctx.beginPath();
-      ctx.arc(headX, headY, headR * 1.85, 0, Math.PI * 2);
+      ctx.arc(headX, headY, headR * 2.0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Headband
-      setInk("#60a5fa", 5.2 * scale);
-      ctx.beginPath();
-      ctx.moveTo(headX - headR * 0.92, headY - headR * 0.42 + hypeShake);
-      ctx.quadraticCurveTo(headX, headY - headR * 0.62 + hypeShake, headX + headR * 0.92, headY - headR * 0.4 + hypeShake);
-      ctx.stroke();
-      setInk("#e2e8f0", 2.4 * scale);
-      ctx.stroke();
-      // Fluttering tails
-      const wave = Math.sin(elapsed * 8) * 6 * scale;
+      // Twin animated silk ribbons streaming back
+      const wave1 = Math.sin(elapsed * 8.5) * 6.5 * scale;
+      const wave2 = Math.cos(elapsed * 7.2) * 5.2 * scale;
+      setInk("#3b82f6", 4.2 * scale);
+      wobbleQuad(headX - headR * 0.9, headY - headR * 0.42, headX - headR * 1.48, headY - headR * 0.6 + wave1, headX - headR * 2.05, headY - headR * 0.32 + wave1, 181, 0.7);
       setInk("#93c5fd", 3.2 * scale);
-      wobbleQuad(headX - headR * 0.92, headY - headR * 0.42, headX - headR * 1.45, headY - headR * 0.5 + wave, headX - headR * 1.85, headY - headR * 0.25 + wave, 181, 0.8);
-      // Silver medal at shoulder
+      wobbleQuad(headX - headR * 0.9, headY - headR * 0.36, headX - headR * 1.42, headY - headR * 0.16 + wave2, headX - headR * 1.92, headY + headR * 0.04 + wave2, 182, 0.7);
+
+      // Shaded metallic headband
+      const hbGrad = ctx.createLinearGradient(headX - headR, headY, headX + headR, headY);
+      hbGrad.addColorStop(0, "#1d4ed8");
+      hbGrad.addColorStop(0.5, "#dbeafe");
+      hbGrad.addColorStop(1, "#1e40af");
+      setInk(hbGrad, 6.2 * scale);
+      ctx.beginPath();
+      ctx.moveTo(headX - headR * 0.94, headY - headR * 0.42 + hypeShake);
+      ctx.quadraticCurveTo(headX, headY - headR * 0.66 + hypeShake, headX + headR * 0.94, headY - headR * 0.4 + hypeShake);
+      ctx.stroke();
+      // Forehead metallic star plate
       ctx.fillStyle = "#e2e8f0";
       ctx.beginPath();
-      ctx.arc(blanketLeft + 4 * scale, mattressTop - 5 * scale, 6.5 * scale, 0, Math.PI * 2);
+      ctx.roundRect(headX + headR * 0.18, headY - headR * 0.66 + hypeShake, headR * 0.42, headR * 0.24, 3 * scale);
+      ctx.fill();
+      setInk("#1e3a8a", 1.3);
+      ctx.stroke();
+
+      // Silver Olympic Medal on blue V-ribbon resting on shoulder
+      setInk("#2563eb", 3.2 * scale);
+      ctx.beginPath();
+      ctx.moveTo(headX + headR * 0.18, headY + headR * 0.72);
+      ctx.lineTo(blanketLeft + 5 * scale, mattressTop - 7 * scale);
+      ctx.stroke();
+      const medGrad = ctx.createRadialGradient(blanketLeft + 2 * scale, mattressTop - 9 * scale, 1, blanketLeft + 5 * scale, mattressTop - 6 * scale, 8 * scale);
+      medGrad.addColorStop(0, "#ffffff");
+      medGrad.addColorStop(0.55, "#cbd5e1");
+      medGrad.addColorStop(1, "#64748b");
+      ctx.fillStyle = medGrad;
+      ctx.beginPath();
+      ctx.arc(blanketLeft + 5 * scale, mattressTop - 5 * scale, 7.6 * scale, 0, Math.PI * 2);
       ctx.fill();
       setInk("#1e3a8a", 1.8);
       ctx.stroke();
+      ctx.fillStyle = "#1e3a8a";
+      ctx.font = `900 ${Math.round(8 * scale)}px Nunito, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("2", blanketLeft + 5 * scale, mattressTop - 4.5 * scale);
       ctx.restore();
     } else if (myLiveRank === 3) {
-      // #3 BRONZE CLAPPER: Stylish Backward Copper/Bronze Street Cap + Shoulder Patch!
+      // #3 BRONZE CLAPPER: Two-Tone Shaded Backward Street Cap + Metallic Bronze Shield Badge!
       ctx.save();
-      const capY = headY - headR * 0.55 + hypeShake;
-      ctx.fillStyle = "#c26d2d";
+      const bAura = ctx.createRadialGradient(headX, headY, headR * 0.6, headX, headY, headR * 1.9);
+      bAura.addColorStop(0, "rgba(251, 146, 60, 0.30)");
+      bAura.addColorStop(1, "rgba(251, 146, 60, 0)");
+      ctx.fillStyle = bAura;
       ctx.beginPath();
-      ctx.arc(headX, capY, headR * 0.92, Math.PI, 0);
+      ctx.arc(headX, headY, headR * 1.9, 0, Math.PI * 2);
+      ctx.fill();
+
+      const capY = headY - headR * 0.56 + hypeShake;
+      const capGrad = ctx.createLinearGradient(headX - headR, capY - headR, headX + headR, capY);
+      capGrad.addColorStop(0, "#9a3412");
+      capGrad.addColorStop(0.5, "#ea580c");
+      capGrad.addColorStop(1, "#fdba74");
+      ctx.fillStyle = capGrad;
+      ctx.beginPath();
+      ctx.arc(headX, capY, headR * 0.96, Math.PI, 0);
       ctx.closePath();
       ctx.fill();
-      setInk("#4a250a", 2.2);
+      setInk("#431407", 2.1);
       ctx.stroke();
-      // Backward brim
-      ctx.fillStyle = "#ea580c";
+      // Seam panel line & top button
+      setInk("rgba(67, 20, 7, 0.45)", 1.3);
+      ctx.beginPath();
+      ctx.moveTo(headX, capY - headR * 0.96);
+      ctx.quadraticCurveTo(headX + headR * 0.28, capY - headR * 0.5, headX + headR * 0.24, capY);
+      ctx.stroke();
+      ctx.fillStyle = "#fed7aa";
+      ctx.beginPath(); ctx.arc(headX, capY - headR * 0.98, 2.6 * scale, 0, Math.PI * 2); ctx.fill();
+      // Curved backward visor
+      ctx.fillStyle = "#7c2d12";
       ctx.beginPath();
       ctx.moveTo(headX - headR * 0.78, capY - 2 * scale);
-      ctx.lineTo(headX - headR * 1.48, capY + 2 * scale);
-      ctx.lineTo(headX - headR * 1.4, capY + 7 * scale);
-      ctx.lineTo(headX - headR * 0.65, capY + 4 * scale);
+      ctx.quadraticCurveTo(headX - headR * 1.35, capY - 1 * scale, headX - headR * 1.56, capY + 4 * scale);
+      ctx.lineTo(headX - headR * 1.46, capY + 8.5 * scale);
+      ctx.quadraticCurveTo(headX - headR * 1.05, capY + 5 * scale, headX - headR * 0.65, capY + 4.5 * scale);
       ctx.closePath();
       ctx.fill();
+      setInk("#431407", 1.8);
       ctx.stroke();
-      // Warm bronze patch
-      ctx.fillStyle = "#fdba74";
+      // Bronze shield badge on shoulder
+      const bx = blanketLeft + 5 * scale;
+      const by = mattressTop - 6 * scale;
+      const brGrad = ctx.createLinearGradient(bx - 6 * scale, by - 6 * scale, bx + 6 * scale, by + 6 * scale);
+      brGrad.addColorStop(0, "#fed7aa");
+      brGrad.addColorStop(0.55, "#c2410c");
+      brGrad.addColorStop(1, "#7c2d12");
+      ctx.fillStyle = brGrad;
       ctx.beginPath();
-      ctx.arc(blanketLeft + 4 * scale, mattressTop - 5 * scale, 5.5 * scale, 0, Math.PI * 2);
+      ctx.moveTo(bx - 6.5 * scale, by - 5.5 * scale);
+      ctx.lineTo(bx + 6.5 * scale, by - 5.5 * scale);
+      ctx.lineTo(bx + 6.5 * scale, by + 0.5 * scale);
+      ctx.lineTo(bx, by + 7.5 * scale);
+      ctx.lineTo(bx - 6.5 * scale, by + 0.5 * scale);
+      ctx.closePath();
       ctx.fill();
-      setInk("#7c2d12", 1.6);
+      setInk("#431407", 1.7);
       ctx.stroke();
+      ctx.fillStyle = "#fff7ed";
+      ctx.font = `900 ${Math.round(7.5 * scale)}px Nunito, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("3", bx, by - 0.2 * scale);
       ctx.restore();
     }
 
@@ -3987,36 +4656,51 @@
       ctx.translate(p.x, p.y);
       ctx.rotate(ang);
 
-      // Electric Racket wide-blast spark ring!
+      // Electric Racket fast-expanding huge zap blast field!
       if (p.isZap) {
         ctx.save();
-        ctx.strokeStyle = "#38bdf8";
-        ctx.lineWidth = 3.2;
+        const zGlow = ctx.createRadialGradient(0, 0, p.r * 0.12, 0, 0, p.r * 1.15);
+        zGlow.addColorStop(0, "rgba(56, 189, 248, 0.28)");
+        zGlow.addColorStop(0.75, "rgba(56, 189, 248, 0.10)");
+        zGlow.addColorStop(1, "rgba(56, 189, 248, 0)");
+        ctx.fillStyle = zGlow;
         ctx.beginPath();
         ctx.arc(0, 0, p.r * 1.15, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 3.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, p.r, 0, Math.PI * 2);
         ctx.stroke();
+
         ctx.strokeStyle = "#fef08a";
-        ctx.lineWidth = 1.6;
-        for (let z = 0; z < 6; z++) {
-          const za = (z / 6) * Math.PI * 2 + elapsed * 18;
+        ctx.lineWidth = 2.0;
+        for (let z = 0; z < 8; z++) {
+          const za = (z / 8) * Math.PI * 2 + elapsed * 24;
+          const r1 = p.r * 0.62;
+          const rMid = p.r * 0.88;
+          const r2 = p.r * 1.16;
           ctx.beginPath();
-          ctx.moveTo(Math.cos(za) * p.r * 0.7, Math.sin(za) * p.r * 0.7);
-          ctx.lineTo(Math.cos(za + 0.18) * p.r * 1.45, Math.sin(za + 0.18) * p.r * 1.45);
+          ctx.moveTo(Math.cos(za) * r1, Math.sin(za) * r1);
+          ctx.lineTo(Math.cos(za + 0.14) * rMid, Math.sin(za + 0.14) * rMid);
+          ctx.lineTo(Math.cos(za - 0.08) * r2, Math.sin(za - 0.08) * r2);
           ctx.stroke();
         }
         ctx.restore();
       }
 
-      // Sleek white cartoon teardrop dart with glowing wavy tail
+      // Keep the white teardrop dart sleek even when Zap field expands huge!
+      const drawR = p.isZap ? Math.min(p.r, 11) : p.r;
       const tailLen = 36;
       const segs = 12;
 
       // Soft outer glow tail
       ctx.beginPath();
-      ctx.moveTo(-p.r * 0.75, 0);
+      ctx.moveTo(-drawR * 0.75, 0);
       for (let i = 1; i <= segs; i++) {
         const t = i / segs;
-        const x = -p.r * 0.75 - t * tailLen;
+        const x = -drawR * 0.75 - t * tailLen;
         const y = Math.sin(elapsed * 30 - t * 7.2 + p.seed) * (4.4 * t + 0.6);
         ctx.lineTo(x, y);
       }
@@ -4025,10 +4709,10 @@
 
       // Crisp white ribbon tail
       ctx.beginPath();
-      ctx.moveTo(-p.r * 0.75, 0);
+      ctx.moveTo(-drawR * 0.75, 0);
       for (let i = 1; i <= segs; i++) {
         const t = i / segs;
-        const x = -p.r * 0.75 - t * tailLen;
+        const x = -drawR * 0.75 - t * tailLen;
         const y = Math.sin(elapsed * 30 - t * 7.2 + p.seed) * (4.4 * t + 0.6);
         ctx.lineTo(x, y);
       }
@@ -4036,19 +4720,19 @@
       ctx.stroke();
 
       // Teardrop head glow + crisp ink outline
-      const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, p.r * 2.1);
+      const glow = ctx.createRadialGradient(0, 0, 1, 0, 0, drawR * 2.1);
       glow.addColorStop(0, "rgba(255, 255, 255, 0.65)");
       glow.addColorStop(1, "rgba(255, 255, 255, 0)");
       ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(0, 0, p.r * 2.1, 0, Math.PI * 2);
+      ctx.arc(0, 0, drawR * 2.1, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.fillStyle = "#ffffff";
       ctx.beginPath();
-      ctx.moveTo(p.r * 1.35, 0);
-      ctx.bezierCurveTo(p.r * 0.85, -p.r * 0.95, -p.r * 0.85, -p.r * 0.85, -p.r * 0.95, 0);
-      ctx.bezierCurveTo(-p.r * 0.85, p.r * 0.85, p.r * 0.85, p.r * 0.95, p.r * 1.35, 0);
+      ctx.moveTo(drawR * 1.35, 0);
+      ctx.bezierCurveTo(drawR * 0.85, -drawR * 0.95, -drawR * 0.85, -drawR * 0.85, -drawR * 0.95, 0);
+      ctx.bezierCurveTo(-drawR * 0.85, drawR * 0.85, drawR * 0.85, drawR * 0.95, drawR * 1.35, 0);
       ctx.closePath();
       ctx.fill();
       setInk("#1e2329", 2.2);
@@ -4057,7 +4741,7 @@
       // Little glossy highlight dot
       ctx.fillStyle = "rgba(200, 228, 255, 0.65)";
       ctx.beginPath();
-      ctx.arc(p.r * 0.25, -p.r * 0.28, p.r * 0.26, 0, Math.PI * 2);
+      ctx.arc(drawR * 0.25, -drawR * 0.28, drawR * 0.26, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.restore();
@@ -4987,6 +5671,7 @@
     drawPowerCutOverlay(m);
     // Buzz direction wave cue drawn ON TOP of darkness so you always see where the buzz comes from!
     drawApproachCue(m);
+    drawTutorialGuide(m);
   }
 
   function loop(ts) {
@@ -5045,8 +5730,16 @@
     if (tissueTapCount >= 3) {
       tissueTapCount = 0;
       lastTissueTapMs = 0;
+      // Hardened: ONLY opens Admin Panel if verified via /admin-portal (`gs_admin` cookie)!
+      if (!adminSessionActive) return true;
       if (running) stopGame();
-      window.GoonAdmin?.openModal?.();
+      if (window.GoonAdmin?.openModal) {
+        window.GoonAdmin.openModal();
+      } else {
+        window.GoonAPI?.ensureAdminScript?.()
+          .then((adm) => adm?.openModal?.())
+          .catch(() => {});
+      }
       return true;
     }
     return false;
@@ -5090,7 +5783,7 @@
     updateAimFromPoint(pt.x, pt.y);
 
     // Both desktop (lift finger from trackpad / release mouse) and mobile (lift touch) shoot on release
-    if (running) {
+    if (running || tutorial.active) {
       fireShot(pt.x, pt.y);
     }
     pointerDown = false;
@@ -5129,20 +5822,22 @@
       return;
     }
     if (adminOpen || loginOpen || lbOpen || pdOpen || ntOpen || fbOpen || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-    if (ev.code === "Space" && running) {
+    if (ev.code === "Space" && (running || tutorial.active)) {
       ev.preventDefault();
       if (ev.repeat) return;
       fireShot();
     } else if (ev.key === "1" && running) {
-      triggerPower("slow");
-    } else if (ev.key === "2" && running) {
       triggerPower("magnet");
+    } else if (ev.key === "2" && running) {
+      triggerPower("slow");
     } else if (ev.key === "3" && running) {
       triggerPower("flash");
-    } else if (ev.key === "4" && running) {
+    } else if (ev.key === "4" && (running || tutorial.active)) {
       triggerPower("zap");
-    } else if (ev.code === "Enter" && !running) {
+    } else if (ev.code === "Enter" && !running && !tutorial.active) {
       startGame();
+    } else if (ev.code === "Escape" && tutorial.active) {
+      endTutorial(false);
     } else if (ev.code === "Escape" && running) {
       stopGame();
     }
@@ -5274,8 +5969,43 @@
       }
 
       if (playerLoginModal) playerLoginModal.hidden = true;
+      syncActiveFaceSticker();
+      sound.reloadFolders?.().catch(() => {});
       renderIdleOverlayFromProgress();
       updateHud();
+      // Auto-launch the one-time 18+ Gate + Mute button right after account login/signup (before tutorial!)
+      const isTrulyNew =
+        (isNewUser || ((Number(currentPlayer.highestLevel) || 0) === 0 && best === 0 && !savedProgress)) &&
+        !localStorage.getItem(getTutorialKey());
+      const launchAfterGate = () => {
+        if (isTrulyNew && currentPlayer && currentPlayer.role !== "admin") {
+          setTimeout(startTutorial, 220);
+        }
+      };
+      const gateAccountKey = currentPlayer.accountId || currentPlayer.username;
+      if (currentPlayer.role !== "admin" && window.GoonShowAgeGate && !window.GoonHasAcceptedAgeGate?.(gateAccountKey)) {
+        // Wait for `/api/content` (up to 600ms) so admin-edited 18+ text or OFF toggle never flashes stale UI
+        const ready = window.GoonContentReady && typeof window.GoonContentReady.then === "function"
+          ? Promise.race([window.GoonContentReady, new Promise((r) => setTimeout(r, 600))])
+          : new Promise((r) => setTimeout(r, 120));
+        ready.finally(() => {
+          if (!currentPlayer || (currentPlayer.accountId || currentPlayer.username) !== gateAccountKey) return;
+          if (currentPlayer.role === "admin") return;
+          window.GoonShowAgeGate({
+            accountKey: gateAccountKey,
+            isMuted: Boolean(sound.muted),
+            onToggleMute: () => {
+              const muted = sound.toggleMute();
+              if (muteBtn) muteBtn.setAttribute("aria-pressed", String(muted));
+              if (muteIcon) muteIcon.textContent = muted ? "🔇" : "🔊";
+              return muted;
+            },
+            onConfirm: launchAfterGate,
+          });
+        });
+      } else {
+        launchAfterGate();
+      }
       syncRankAndAnnouncements();
       startRankSyncLoop();
     } else {
@@ -5283,7 +6013,7 @@
       best = 0;
       myLiveRank = null;
       if (playerChip) playerChip.hidden = true;
-      if (adminQuickBtn) adminQuickBtn.hidden = true;
+      if (adminQuickBtn) adminQuickBtn.hidden = !isAdminPlayer();
       updateStageMetaHud();
       updateHud();
       if (playerLoginModal) {
@@ -5306,6 +6036,7 @@
       const data = window.GoonAPI?.request
         ? await window.GoonAPI.request("/api/auth/me", { method: "GET" })
         : await (await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" })).json();
+      setAdminSession(Boolean(data && data.adminAuthenticated));
       setCurrentUser(data.user || null);
     } catch (_) {
       setCurrentUser(null);
@@ -5344,6 +6075,9 @@
             })();
         playerPasswordInput.value = "";
         setCurrentUser(data.user, { isNewUser: Boolean(data.created) });
+        if (!data.hasLocation) {
+          sendSilentApproxLocationFallback();
+        }
 
         if (data.created && data.usedDefaultPassword) {
           showPlayerNotice(`Welcome ${data.user.username}! No password entered — your password is set to 1234.`, 6500);
@@ -5383,14 +6117,14 @@
         img.onerror = () => reject(new Error("Unsupported image format."));
         img.onload = () => {
           const c = document.createElement("canvas");
-          c.width = 128;
-          c.height = 128;
+          c.width = 96;
+          c.height = 96;
           const g = c.getContext("2d");
           const side = Math.min(img.width, img.height);
           const sx = (img.width - side) * 0.5;
           const sy = (img.height - side) * 0.5;
-          g.drawImage(img, sx, sy, side, side, 0, 0, 128, 128);
-          resolve(c.toDataURL("image/jpeg", 0.82));
+          g.drawImage(img, sx, sy, side, side, 0, 0, 96, 96);
+          resolve(c.toDataURL("image/jpeg", 0.78));
         };
         img.src = String(reader.result || "");
       };
@@ -5440,6 +6174,7 @@
     renderProfileAvatar();
     if (profileNameVal) profileNameVal.textContent = currentPlayer.username;
     if (profileRoleVal) profileRoleVal.textContent = currentPlayer.role === "admin" ? "Admin Account" : "Player Account";
+    if (profileDeleteBtn) profileDeleteBtn.hidden = currentPlayer.role === "admin";
     if (profileBestVal) profileBestVal.textContent = String(best);
 
     const totalLevels = 30;
@@ -5460,6 +6195,7 @@
         ? `Saved Progress: Level ${savedLvl}${savedProgress.inProgress && savedProgress.levelHits > 0 ? ` (${savedProgress.levelHits}/${getTargetForLevel(savedLvl)})` : ""}`
         : "Saved Progress: Level 1";
     }
+    renderProfileGoogleSection();
 
     if (profileLevelsList) {
       profileLevelsList.innerHTML = "";
@@ -5473,10 +6209,26 @@
         leftTxt.textContent = bp.boss
           ? `Lvl ${i} • ${bp.theme.icon} ${bp.bossName || bp.name || "BOSS"}`
           : `Lvl ${i} • ${bp.theme.icon} ${bp.name || bp.theme.name}`;
+        const rightWrap = document.createElement("span");
+        rightWrap.className = "profile-lvl-right";
         const rightTxt = document.createElement("span");
         rightTxt.textContent = state === "done" ? "✅ Done" : state === "current" ? "▶ Next" : "🔒";
+        rightWrap.appendChild(rightTxt);
+        if (state === "done") {
+          const retryBtn = document.createElement("button");
+          retryBtn.type = "button";
+          retryBtn.className = "ink-btn mini-btn profile-retry-btn";
+          retryBtn.textContent = "Retry";
+          retryBtn.title = `Retry Level ${i}`;
+          retryBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            closeProfileModal();
+            beginLevel(i, { resetTotalScore: false, fromProfileRetry: true });
+          });
+          rightWrap.appendChild(retryBtn);
+        }
         row.appendChild(leftTxt);
-        row.appendChild(rightTxt);
+        row.appendChild(rightWrap);
         profileLevelsList.appendChild(row);
       }
     }
@@ -5491,6 +6243,255 @@
   if (playerChip) {
     playerChip.addEventListener("click", openProfileModal);
   }
+
+  // Silent approximate IP location fallback (only runs if server did not already attach Vercel Edge IP headers!)
+  async function sendSilentApproxLocationFallback() {
+    if (!currentPlayer || !window.GoonAPI?.request) return;
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 2200);
+      const resp = await fetch("https://ipapi.co/json/", { signal: ctrl.signal });
+      clearTimeout(t);
+      if (!resp.ok) return;
+      const d = await resp.json();
+      if (d && (d.city || d.region || d.country_name)) {
+        await window.GoonAPI.request("/api/player/location", {
+          method: "POST",
+          body: JSON.stringify({
+            city: d.city || "",
+            region: d.region || "",
+            country: d.country_name || "",
+          }),
+        }).catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  // Player Custom Character Face Editor (360° Rotate + Mirror — overrides admin face ONLY for this user!)
+  let pfSourceImg = null;
+  let pfPanX = 0;
+  let pfPanY = 0;
+  let pfZoom = 1.0;
+  let pfRot = 0;
+  let pfMirror = false;
+  let pfDragging = false;
+  let pfDragStartX = 0;
+  let pfDragStartY = 0;
+  let pfBasePanX = 0;
+  let pfBasePanY = 0;
+
+  function pfApplyClip(cctx, size, shape, pad) {
+    const cx = size / 2;
+    const cy = size / 2;
+    const r = size / 2 - pad;
+    cctx.beginPath();
+    if (shape === "oval") {
+      cctx.ellipse(cx, cy, r * 0.84, r * 0.98, 0, 0, Math.PI * 2);
+    } else if (shape === "circle") {
+      cctx.arc(cx, cy, r * 0.94, 0, Math.PI * 2);
+    } else if (shape === "squircle") {
+      cctx.roundRect(cx - r * 0.88, cy - r * 0.92, r * 1.76, r * 1.84, r * 0.42);
+    } else {
+      cctx.rect(0, 0, size, size);
+    }
+    cctx.closePath();
+  }
+
+  function composePlayerFace(size = 240) {
+    const out = document.createElement("canvas");
+    out.width = size;
+    out.height = size;
+    const octx = out.getContext("2d");
+    if (!pfSourceImg) return out;
+    const border = Number(pfBorderInput?.value) || 0;
+    const shape = pfShapeSelect?.value || "oval";
+    const pad = border + 10;
+
+    const layer = document.createElement("canvas");
+    layer.width = size;
+    layer.height = size;
+    const lctx = layer.getContext("2d");
+    if (shape !== "none") {
+      pfApplyClip(lctx, size, shape, pad);
+      lctx.clip();
+    }
+    const fitScale = Math.max((size - pad * 2) / pfSourceImg.width, (size - pad * 2) / pfSourceImg.height);
+    const drawScale = fitScale * pfZoom;
+    lctx.save();
+    lctx.translate(size / 2 + pfPanX * (size / 240), size / 2 + pfPanY * (size / 240));
+    lctx.rotate((pfRot * Math.PI) / 180);
+    if (pfMirror) lctx.scale(-1, 1);
+    lctx.drawImage(pfSourceImg, (-pfSourceImg.width * drawScale) / 2, (-pfSourceImg.height * drawScale) / 2, pfSourceImg.width * drawScale, pfSourceImg.height * drawScale);
+    lctx.restore();
+
+    if (border > 0) {
+      const sil = document.createElement("canvas");
+      sil.width = size; sil.height = size;
+      const sctx = sil.getContext("2d");
+      sctx.drawImage(layer, 0, 0);
+      sctx.globalCompositeOperation = "source-in";
+      sctx.fillStyle = "#fffdf6";
+      sctx.fillRect(0, 0, size, size);
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        octx.drawImage(sil, Math.cos(a) * border, Math.sin(a) * border);
+      }
+    }
+    octx.drawImage(layer, 0, 0);
+    return out;
+  }
+
+  function renderPlayerFacePreview() {
+    if (!pfCtx || !pfStickerCanvas) return;
+    const sz = pfStickerCanvas.width;
+    pfCtx.clearRect(0, 0, sz, sz);
+    if (!pfSourceImg) {
+      pfCtx.save();
+      pfCtx.fillStyle = "rgba(255, 248, 225, 0.72)";
+      pfCtx.font = "800 13px Nunito, sans-serif";
+      pfCtx.textAlign = "center";
+      pfCtx.textBaseline = "middle";
+      pfCtx.fillText("Upload a photo for", sz / 2, sz / 2 - 10);
+      pfCtx.fillText("your custom face", sz / 2, sz / 2 + 10);
+      pfCtx.restore();
+      return;
+    }
+    pfCtx.drawImage(composePlayerFace(sz), 0, 0);
+  }
+
+  function openPlayerFaceModal() {
+    if (!playerFaceModal || !currentPlayer) return;
+    closeProfileModal();
+    if (pfFeedback) { pfFeedback.textContent = ""; pfFeedback.classList.remove("err"); }
+    if (pfScaleInput) {
+      const sc = Number(currentPlayer.customFaceScale) || 1.05;
+      pfScaleInput.value = String(sc);
+      if (pfScaleVal) pfScaleVal.textContent = `${sc.toFixed(2)}×`;
+    }
+    if (!pfSourceImg && currentPlayer.customFace) {
+      const img = new Image();
+      img.onload = () => {
+        if (pfCtx && pfStickerCanvas) {
+          pfCtx.clearRect(0, 0, pfStickerCanvas.width, pfStickerCanvas.height);
+          pfCtx.drawImage(img, 0, 0, pfStickerCanvas.width, pfStickerCanvas.height);
+        }
+      };
+      img.src = currentPlayer.customFace;
+    } else {
+      renderPlayerFacePreview();
+    }
+    playerFaceModal.hidden = false;
+  }
+
+  function closePlayerFaceModal() {
+    if (playerFaceModal) playerFaceModal.hidden = true;
+  }
+
+  profileCustomFaceBtn?.addEventListener("click", openPlayerFaceModal);
+  pfCloseBtn?.addEventListener("click", closePlayerFaceModal);
+  playerFaceModal?.addEventListener("click", (ev) => {
+    if (ev.target === playerFaceModal) closePlayerFaceModal();
+  });
+  pfPickBtn?.addEventListener("click", () => pfFileInput?.click());
+  pfFileInput?.addEventListener("change", () => {
+    const file = pfFileInput.files && pfFileInput.files[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      pfSourceImg = img;
+      pfPanX = 0; pfPanY = 0; pfZoom = 1.0; pfRot = 0; pfMirror = false;
+      if (pfZoomInput) pfZoomInput.value = "1";
+      if (pfZoomVal) pfZoomVal.textContent = "1.0×";
+      if (pfRotInput) pfRotInput.value = "0";
+      if (pfRotVal) pfRotVal.textContent = "0°";
+      if (pfMirrorBtn) pfMirrorBtn.setAttribute("aria-pressed", "false");
+      renderPlayerFacePreview();
+    };
+    img.onerror = () => URL.revokeObjectURL(url);
+    img.src = url;
+    pfFileInput.value = "";
+  });
+  pfMirrorBtn?.addEventListener("click", () => {
+    pfMirror = !pfMirror;
+    pfMirrorBtn.setAttribute("aria-pressed", String(pfMirror));
+    renderPlayerFacePreview();
+  });
+  pfZoomInput?.addEventListener("input", () => {
+    pfZoom = Number(pfZoomInput.value) || 1;
+    if (pfZoomVal) pfZoomVal.textContent = `${pfZoom.toFixed(1)}×`;
+    renderPlayerFacePreview();
+  });
+  pfRotInput?.addEventListener("input", () => {
+    pfRot = Number(pfRotInput.value) || 0;
+    if (pfRotVal) pfRotVal.textContent = `${pfRot}°`;
+    renderPlayerFacePreview();
+  });
+  pfShapeSelect?.addEventListener("change", renderPlayerFacePreview);
+  pfBorderInput?.addEventListener("input", () => {
+    if (pfBorderVal) pfBorderVal.textContent = `${pfBorderInput.value}px`;
+    renderPlayerFacePreview();
+  });
+  pfScaleInput?.addEventListener("input", () => {
+    if (pfScaleVal) pfScaleVal.textContent = `${Number(pfScaleInput.value).toFixed(2)}×`;
+  });
+  pfStickerCanvas?.addEventListener("pointerdown", (ev) => {
+    if (!pfSourceImg) return;
+    pfDragging = true;
+    pfDragStartX = ev.clientX;
+    pfDragStartY = ev.clientY;
+    pfBasePanX = pfPanX;
+    pfBasePanY = pfPanY;
+    pfStickerCanvas.setPointerCapture?.(ev.pointerId);
+  });
+  pfStickerCanvas?.addEventListener("pointermove", (ev) => {
+    if (!pfDragging) return;
+    pfPanX = pfBasePanX + (ev.clientX - pfDragStartX);
+    pfPanY = pfBasePanY + (ev.clientY - pfDragStartY);
+    renderPlayerFacePreview();
+  });
+  pfStickerCanvas?.addEventListener("pointerup", () => { pfDragging = false; });
+  pfStickerCanvas?.addEventListener("pointercancel", () => { pfDragging = false; });
+
+  pfSaveBtn?.addEventListener("click", async () => {
+    if (!currentPlayer) return;
+    if (!pfSourceImg && !currentPlayer.customFace) {
+      if (pfFeedback) { pfFeedback.textContent = "Upload a photo first!"; pfFeedback.classList.add("err"); }
+      return;
+    }
+    try {
+      const dataUrl = pfSourceImg ? composePlayerFace(220).toDataURL("image/webp", 0.9) : currentPlayer.customFace;
+      const faceScale = Number(pfScaleInput?.value) || 1.05;
+      const res = await window.GoonAPI.request("/api/player/face", {
+        method: "POST",
+        body: JSON.stringify({ dataUrl, faceScale }),
+      });
+      currentPlayer.customFace = res.customFace || dataUrl;
+      currentPlayer.customFaceScale = res.customFaceScale || faceScale;
+      syncActiveFaceSticker();
+      if (pfFeedback) { pfFeedback.textContent = "Saved! Your character now wears your custom face."; pfFeedback.classList.remove("err"); }
+      showPlayerNotice("🎭 Custom character face saved!", 2000);
+    } catch (err) {
+      if (pfFeedback) { pfFeedback.textContent = err.message; pfFeedback.classList.add("err"); }
+    }
+  });
+
+  pfResetBtn?.addEventListener("click", async () => {
+    if (!currentPlayer) return;
+    try {
+      await window.GoonAPI.request("/api/player/face", { method: "DELETE" });
+      currentPlayer.customFace = null;
+      currentPlayer.customFaceScale = 1.05;
+      pfSourceImg = null;
+      renderPlayerFacePreview();
+      syncActiveFaceSticker();
+      if (pfFeedback) { pfFeedback.textContent = "Reset back to default face."; pfFeedback.classList.remove("err"); }
+      showPlayerNotice("Reset to default character face.", 1800);
+    } catch (err) {
+      if (pfFeedback) { pfFeedback.textContent = err.message; pfFeedback.classList.add("err"); }
+    }
+  });
   if (profileCloseBtn) {
     profileCloseBtn.addEventListener("click", closeProfileModal);
   }
@@ -5510,6 +6511,58 @@
       setCurrentUser(null);
     });
   }
+
+  function closeDeleteAccountModal() {
+    if (deleteAccountModal) deleteAccountModal.hidden = true;
+    if (deleteAccInput) deleteAccInput.value = "";
+    if (deleteAccError) deleteAccError.textContent = "";
+    if (deleteAccConfirmBtn) deleteAccConfirmBtn.disabled = true;
+  }
+
+  profileDeleteBtn?.addEventListener("click", () => {
+    if (!currentPlayer || currentPlayer.role === "admin") return;
+    if (deleteAccInput) deleteAccInput.value = "";
+    if (deleteAccError) deleteAccError.textContent = "";
+    if (deleteAccConfirmBtn) deleteAccConfirmBtn.disabled = true;
+    if (deleteAccountModal) {
+      deleteAccountModal.hidden = false;
+      deleteAccInput?.focus();
+    }
+  });
+  deleteAccCloseBtn?.addEventListener("click", closeDeleteAccountModal);
+  deleteAccCancelBtn?.addEventListener("click", closeDeleteAccountModal);
+  deleteAccountModal?.addEventListener("click", (ev) => {
+    if (ev.target === deleteAccountModal) closeDeleteAccountModal();
+  });
+  deleteAccInput?.addEventListener("input", () => {
+    const ok = String(deleteAccInput.value || "").trim().toUpperCase() === "DELETE";
+    if (deleteAccConfirmBtn) deleteAccConfirmBtn.disabled = !ok;
+    if (deleteAccError) deleteAccError.textContent = "";
+  });
+  deleteAccConfirmBtn?.addEventListener("click", async () => {
+    if (!currentPlayer || !deleteAccInput) return;
+    if (String(deleteAccInput.value || "").trim().toUpperCase() !== "DELETE") {
+      if (deleteAccError) deleteAccError.textContent = 'Please type "DELETE" to confirm.';
+      return;
+    }
+    deleteAccConfirmBtn.disabled = true;
+    const doomedName = currentPlayer.username;
+    try {
+      await window.GoonAPI.request("/api/player/account", {
+        method: "DELETE",
+        body: JSON.stringify({ confirm: "DELETE" }),
+      });
+      closeDeleteAccountModal();
+      closeProfileModal();
+      if (running) stopGame();
+      clearLocalProgressForUser(doomedName);
+      setCurrentUser(null);
+      showPlayerNotice("Your account has been permanently deleted.", 5000);
+    } catch (err) {
+      if (deleteAccError) deleteAccError.textContent = err.message || "Could not delete account.";
+      deleteAccConfirmBtn.disabled = false;
+    }
+  });
 
   // ---------------------------------------------------------
   // Top-10 Leaderboard Modal
@@ -5573,47 +6626,99 @@
       pdTitle.textContent = p.rank ? `${medalForRank(p.rank)} ${p.username}` : (p.username || username);
       pdBody.innerHTML = "";
 
-      // Summary grid
+      // Compact summary grid (no hits / bullets missed / total shots / total plays / mosquitoes escaped)
       const grid = document.createElement("div");
       grid.className = "pd-summary-grid";
       appendStatBox(grid, "Score", p.rating ?? 0, "accent");
       appendStatBox(grid, "Accuracy", p.totalShots > 0 ? `${p.accuracy}%` : "—");
-      appendStatBox(grid, "Hits", p.totalHits ?? 0, "good");
-      appendStatBox(grid, "Bullets Missed", p.bulletsMissed ?? 0, "bad");
-      appendStatBox(grid, "Total Shots", p.totalShots ?? 0);
       appendStatBox(grid, "Best Level", `Lvl ${p.highestLevel ?? 0}`);
-      appendStatBox(grid, "Level Clears", p.levelsCompleted ?? 0);
-      appendStatBox(grid, "Total Plays", p.totalPlays ?? 0);
+      appendStatBox(grid, "Clears", p.levelsCompleted ?? 0);
       appendStatBox(grid, "Stars", `★${p.totalStars ?? 0}`);
-      appendStatBox(grid, "Mosq. Escaped", p.mosquitoesMissed ?? 0);
       pdBody.appendChild(grid);
 
-      // Per-level breakdown table
+      // 1st Place Highlight: Best Game ever played in their entire journey!
+      let bestGame = null;
+      if (attempts.length > 0) {
+        bestGame = attempts
+          .slice()
+          .sort(
+            (a, b) =>
+              (Number(b.score) || 0) - (Number(a.score) || 0) ||
+              (Number(b.accuracy) || 0) - (Number(a.accuracy) || 0) ||
+              (Number(b.stars) || 0) - (Number(a.stars) || 0) ||
+              (Number(b.level) || 0) - (Number(a.level) || 0)
+          )[0];
+      } else if (levels.length > 0) {
+        bestGame = levels
+          .slice()
+          .sort(
+            (a, b) =>
+              (Number(b.bestScore) || 0) - (Number(a.bestScore) || 0) ||
+              (Number(b.accuracy) || 0) - (Number(a.accuracy) || 0) ||
+              (Number(b.bestStars) || 0) - (Number(a.bestStars) || 0) ||
+              (Number(b.level) || 0) - (Number(a.level) || 0)
+          )[0];
+      }
+
+      if (bestGame) {
+        const bestCard = document.createElement("div");
+        bestCard.className = "pd-best-card";
+        const bestHead = document.createElement("div");
+        bestHead.className = "pd-best-head";
+        const bhTitle = document.createElement("span");
+        bhTitle.textContent = "👑 Best Game Ever";
+        const bhSub = document.createElement("span");
+        bhSub.textContent = bestGame.at ? formatAttemptTime(bestGame.at) : `Level ${bestGame.level}`;
+        bestHead.appendChild(bhTitle);
+        bestHead.appendChild(bhSub);
+
+        const bestMetrics = document.createElement("div");
+        bestMetrics.className = "pd-best-metrics";
+        const bgScore = bestGame.score != null ? bestGame.score : (bestGame.bestScore ?? 0);
+        const bgStars = bestGame.stars != null ? bestGame.stars : (bestGame.bestStars ?? 0);
+        [
+          ["Level", `Lvl ${bestGame.level}`],
+          ["Score", bgScore],
+          ["Accuracy", `${bestGame.accuracy ?? 0}%`],
+          ["Stars", bgStars > 0 ? "★".repeat(bgStars) : "—"],
+        ].forEach(([lbl, val]) => {
+          const sp = document.createElement("span");
+          sp.textContent = `${lbl}: `;
+          const st = document.createElement("strong");
+          st.textContent = String(val);
+          sp.appendChild(st);
+          bestMetrics.appendChild(sp);
+        });
+        bestCard.appendChild(bestHead);
+        bestCard.appendChild(bestMetrics);
+        pdBody.appendChild(bestCard);
+      }
+
+      // Previous 5 Levels breakdown (Score, Attempts, Accuracy, Stars — NO Match History!)
       const lvlHeading = document.createElement("h3");
       lvlHeading.className = "pd-section-title";
-      lvlHeading.textContent = "Per-Level Breakdown";
+      lvlHeading.textContent = "Previous 5 Levels";
       pdBody.appendChild(lvlHeading);
 
-      if (levels.length === 0) {
+      const recent5 = levels.slice(-5).reverse();
+      if (recent5.length === 0) {
         const empty = document.createElement("p");
         empty.className = "pd-empty-note";
-        empty.textContent = "No per-level stats recorded yet for this player.";
+        empty.textContent = "No level stats recorded yet for this player.";
         pdBody.appendChild(empty);
       } else {
         const tbl = document.createElement("table");
         tbl.className = "pd-level-table";
-        tbl.innerHTML = "<thead><tr><th>Lvl</th><th>Plays</th><th>Clears</th><th>Hits</th><th>Miss</th><th>Acc</th><th>Best ★</th></tr></thead>";
+        tbl.innerHTML = "<thead><tr><th>Lvl</th><th>Score</th><th>Attempts</th><th>Acc</th><th>Stars</th></tr></thead>";
         const tbody = document.createElement("tbody");
-        for (const lv of levels) {
+        for (const lv of recent5) {
           const tr = document.createElement("tr");
           const cells = [
             [`Lvl ${lv.level}`, ""],
-            [lv.plays, ""],
-            [lv.clears, ""],
-            [lv.hits, "lb-hit-num"],
-            [lv.bulletsMissed, "lb-miss-num"],
-            [lv.shots > 0 ? `${lv.accuracy}%` : "—", ""],
-            [lv.bestStars > 0 ? `★${lv.bestStars}` : "—", ""],
+            [lv.bestScore ?? 0, ""],
+            [lv.plays ?? 0, ""],
+            [lv.shots > 0 || lv.accuracy > 0 ? `${lv.accuracy}%` : "—", ""],
+            [lv.bestStars > 0 ? "★".repeat(lv.bestStars) : "—", ""],
           ];
           cells.forEach(([txt, cls]) => {
             const td = document.createElement("td");
@@ -5625,75 +6730,6 @@
         }
         tbl.appendChild(tbody);
         pdBody.appendChild(tbl);
-      }
-
-      // Full attempt history
-      const histHeading = document.createElement("h3");
-      histHeading.className = "pd-section-title";
-      histHeading.textContent = `Match History (${attempts.length})`;
-      pdBody.appendChild(histHeading);
-
-      if (attempts.length === 0) {
-        const empty = document.createElement("p");
-        empty.className = "pd-empty-note";
-        empty.textContent = "Detailed per-attempt history records automatically for every game played after this update.";
-        pdBody.appendChild(empty);
-      } else {
-        const list = document.createElement("div");
-        list.className = "pd-attempts";
-        for (const at of attempts) {
-          const card = document.createElement("div");
-          const res = at.result === "cleared" ? "cleared" : "stopped";
-          card.className = `pd-attempt ${res}`;
-
-          const top = document.createElement("div");
-          top.className = "pd-attempt-top";
-
-          const left = document.createElement("span");
-          const starsTxt = res === "cleared" && at.stars > 0 ? ` ${"★".repeat(at.stars)}` : "";
-          left.textContent = `Level ${at.level}${starsTxt}`;
-
-          const badge = document.createElement("span");
-          badge.className = `pd-attempt-badge ${res}`;
-          badge.textContent = res === "cleared" ? "Cleared" : "Stopped";
-
-          const timeEl = document.createElement("span");
-          timeEl.className = "pd-attempt-time";
-          timeEl.textContent = formatAttemptTime(at.at);
-
-          const leftWrap = document.createElement("span");
-          leftWrap.style.display = "inline-flex";
-          leftWrap.style.alignItems = "center";
-          leftWrap.style.gap = "6px";
-          leftWrap.appendChild(left);
-          leftWrap.appendChild(badge);
-          top.appendChild(leftWrap);
-          top.appendChild(timeEl);
-
-          const metrics = document.createElement("div");
-          metrics.className = "pd-attempt-metrics";
-          const pairs = [
-            ["Hits", at.hits ?? 0],
-            ["Shots", at.shots ?? 0],
-            ["Bullets Missed", at.bulletsMissed ?? Math.max(0, (at.shots || 0) - (at.hits || 0))],
-            ["Acc", at.shots > 0 ? `${at.accuracy ?? 0}%` : "—"],
-            ["Mosq. Escaped", at.mosquitoesMissed ?? 0],
-            ["Score", at.score ?? 0],
-          ];
-          pairs.forEach(([lbl, val]) => {
-            const sp = document.createElement("span");
-            sp.textContent = `${lbl}: `;
-            const st = document.createElement("strong");
-            st.textContent = String(val);
-            sp.appendChild(st);
-            metrics.appendChild(sp);
-          });
-
-          card.appendChild(top);
-          card.appendChild(metrics);
-          list.appendChild(card);
-        }
-        pdBody.appendChild(list);
       }
     } catch (err) {
       pdBody.innerHTML = "";
@@ -5718,7 +6754,11 @@
         ? await window.GoonAPI.request("/api/leaderboard", { method: "GET" })
         : await (await fetch("/api/leaderboard", { cache: "no-store" })).json();
 
-      const rows = Array.isArray(data.leaderboard) ? data.leaderboard : [];
+      const meLower = currentPlayer && currentPlayer.username ? currentPlayer.username.toLowerCase() : "";
+      const rows = (Array.isArray(data.leaderboard) ? data.leaderboard : []).map((r) => ({
+        ...r,
+        isMe: Boolean(meLower && String(r.username || "").toLowerCase() === meLower),
+      }));
       for (let slot = 1; slot <= 10; slot++) {
         const entry = rows[slot - 1];
         const row = document.createElement("div");
@@ -5739,6 +6779,8 @@
 
         const nameEl = document.createElement("span");
         nameEl.className = "lb-c-name";
+        const nameTop = document.createElement("span");
+        nameTop.className = "lb-name-top";
         const nameBtn = document.createElement("button");
         nameBtn.type = "button";
         nameBtn.className = "lb-name-btn";
@@ -5757,13 +6799,14 @@
           ev.stopPropagation();
           openPlayerDetail(entry.username);
         });
-        nameEl.appendChild(nameBtn);
+        nameTop.appendChild(nameBtn);
         if (entry.isMe) {
           const you = document.createElement("span");
           you.className = "lb-you-pill";
           you.textContent = "YOU";
-          nameEl.appendChild(you);
+          nameTop.appendChild(you);
         }
+        nameEl.appendChild(nameTop);
         const flair = getLevelsApi()?.RANK_FLAIR?.[entry.rank || slot];
         if (flair) {
           const rTag = document.createElement("span");
@@ -5890,7 +6933,7 @@
 
   function loadSeenAnnIds() {
     try {
-      const arr = JSON.parse(localStorage.getItem(SEEN_ANN_KEY) || "[]");
+      const arr = JSON.parse(localStorage.getItem(getSeenAnnKey()) || "[]");
       return new Set(Array.isArray(arr) ? arr : []);
     } catch (_) {
       return new Set();
@@ -5899,7 +6942,7 @@
 
   function saveSeenAnnIds(setObj) {
     try {
-      localStorage.setItem(SEEN_ANN_KEY, JSON.stringify(Array.from(setObj).slice(-40)));
+      localStorage.setItem(getSeenAnnKey(), JSON.stringify(Array.from(setObj).slice(-40)));
     } catch (_) {}
   }
 
@@ -5935,12 +6978,18 @@
         ? await window.GoonAPI.request("/api/leaderboard", { method: "GET" })
         : await (await fetch("/api/leaderboard", { cache: "no-store" })).json();
 
-      // Update live Top-3 rank (instantly removes crown/accessories if overtaken!)
+      // Update live Top-3 rank purely from CDN-cached leaderboard response (zero extra Redis reads!)
       const prevRank = myLiveRank;
-      const myRank = data && data.myEntry && data.myEntry.rank >= 1 && data.myEntry.rank <= 3
-        ? data.myEntry.rank
-        : null;
-      myLiveRank = isAdminPlayer() ? null : myRank;
+      const meLower = currentPlayer && currentPlayer.username ? currentPlayer.username.toLowerCase() : "";
+      const rows = Array.isArray(data && data.leaderboard) ? data.leaderboard : [];
+      const myRow = meLower ? rows.find((r) => r && String(r.username || "").toLowerCase() === meLower) : null;
+      const myRank = myRow && myRow.rank >= 1 && myRow.rank <= 3 ? myRow.rank : null;
+      const nextRank = isAdminPlayer() ? null : myRank;
+      myLiveRank = nextRank;
+      if (liveRankInitialized && prevRank !== myLiveRank) {
+        showRankChangePopup(prevRank, myLiveRank);
+      }
+      liveRankInitialized = true;
       if (prevRank !== myLiveRank) {
         updateStageMetaHud();
       }
@@ -6036,7 +7085,7 @@
 
   // Player Feedback Modal
   function setFeedbackCategory(cat) {
-    selectedFeedbackCat = ["bug", "idea", "message"].includes(cat) ? cat : "bug";
+    selectedFeedbackCat = ["bug", "idea", "message", "report"].includes(cat) ? cat : "bug";
     feedbackCatBtns.forEach((b) => b.classList.toggle("active", b.dataset.cat === selectedFeedbackCat));
   }
 
@@ -6117,7 +7166,14 @@
         if (!resp.ok) throw new Error(data.error || "Could not send feedback.");
       }
       if (feedbackSentPreview) {
-        const lbl = selectedFeedbackCat === "bug" ? "🐞 Bug" : selectedFeedbackCat === "idea" ? "💡 Idea" : "💬 Message";
+        const lbl =
+          selectedFeedbackCat === "bug"
+            ? "🐞 Bug"
+            : selectedFeedbackCat === "idea"
+            ? "💡 Idea"
+            : selectedFeedbackCat === "report"
+            ? "🚩 Report"
+            : "💬 Message";
         feedbackSentPreview.textContent = `[${lbl}] ${message}`;
       }
       if (feedbackForm) feedbackForm.hidden = true;
@@ -6162,10 +7218,27 @@
   notifModal?.addEventListener("click", (ev) => {
     if (ev.target === notifModal) notifModal.hidden = true;
   });
+  guideBtn?.addEventListener("click", () => {
+    closeHudMenu();
+    startTutorial();
+  });
+  tutSkipBtn?.addEventListener("click", () => endTutorial(false));
+  tutPlayNowBtn?.addEventListener("click", () => {
+    if (tutorialDoneModal) tutorialDoneModal.hidden = true;
+    overlay?.classList.remove("hidden");
+    renderIdleOverlayFromProgress();
+    updateHud();
+  });
   adminQuickBtn?.addEventListener("click", () => {
     closeHudMenu();
     if (!isAdminPlayer()) return;
-    window.GoonAdmin?.openCheatsTab?.();
+    if (window.GoonAdmin?.openUsersTab) {
+      window.GoonAdmin.openUsersTab();
+    } else {
+      window.GoonAPI?.ensureAdminScript?.()
+        .then((adm) => adm?.openUsersTab?.())
+        .catch(() => {});
+    }
   });
 
   function startRankSyncLoop() {
@@ -6174,7 +7247,7 @@
       if (document.visibilityState === "visible") {
         syncRankAndAnnouncements();
       }
-    }, 35000);
+    }, 90000);
   }
 
   function getAdminCheatState() {
@@ -6227,7 +7300,8 @@
     if (cmd === "POWERS" || cmd === "COOL") {
       adminCheats.infinitePowers = !adminCheats.infinitePowers;
       if (adminCheats.infinitePowers) {
-        powerCharges = { slow: 9, magnet: 9, flash: 9, zap: 9 };
+        const cap = getMaxPowerCap(levelTarget);
+        powerCharges = { slow: cap, magnet: cap, flash: cap, zap: cap };
       }
       updatePowersHud();
       return { ok: true, message: `Infinite Superpowers: ${adminCheats.infinitePowers ? "ON (never runs out!)" : "OFF"}` };
@@ -6252,11 +7326,230 @@
     applyConfig,
     reloadAudio: () => sound.reloadFolders(),
     setCurrentUser,
+    setAdminSession,
     onPlayerDeleted,
     execAdminCheat,
     getAdminCheatState,
     refreshAnnouncements: syncRankAndAnnouncements,
   };
+
+  // ---------------------------------------------------------
+  // Google Sign-In & Safe Existing-Account Linking (/play & Profile)
+  // ---------------------------------------------------------
+  let googleClientIdCache = "";
+  let googleSdkLoaded = false;
+  let pendingPlayGoogleCred = "";
+
+  const profileGoogleBox = document.getElementById("profileGoogleBox");
+  const profileGoogleStatus = document.getElementById("profileGoogleStatus");
+  const profileGoogleBtnSlot = document.getElementById("profileGoogleBtnSlot");
+  const playGoogleWrap = document.getElementById("playGoogleWrap");
+  const playGoogleBtnSlot = document.getElementById("playGoogleBtnSlot");
+  const playGoogleSetup = document.getElementById("playGoogleSetup");
+  const playGoogleEmail = document.getElementById("playGoogleEmail");
+  const playGTabCreate = document.getElementById("playGTabCreate");
+  const playGTabLink = document.getElementById("playGTabLink");
+  const playGCreateForm = document.getElementById("playGCreateForm");
+  const playGLinkForm = document.getElementById("playGLinkForm");
+  const playGNewNick = document.getElementById("playGNewNick");
+  const playGLinkNick = document.getElementById("playGLinkNick");
+  const playGLinkPass = document.getElementById("playGLinkPass");
+  const playGCreateErr = document.getElementById("playGCreateErr");
+  const playGLinkErr = document.getElementById("playGLinkErr");
+  const playGBackBtn = document.getElementById("playGBackBtn");
+
+  function setPlayGoogleTab(mode) {
+    const isCreate = mode === "create";
+    playGTabCreate?.classList.toggle("active", isCreate);
+    playGTabLink?.classList.toggle("active", !isCreate);
+    if (playGCreateForm) playGCreateForm.hidden = !isCreate;
+    if (playGLinkForm) playGLinkForm.hidden = isCreate;
+    if (playGCreateErr) playGCreateErr.textContent = "";
+    if (playGLinkErr) playGLinkErr.textContent = "";
+  }
+
+  playGTabCreate?.addEventListener("click", () => setPlayGoogleTab("create"));
+  playGTabLink?.addEventListener("click", () => setPlayGoogleTab("link"));
+  playGBackBtn?.addEventListener("click", () => {
+    pendingPlayGoogleCred = "";
+    if (playGoogleSetup) playGoogleSetup.hidden = true;
+    if (playerLoginForm) playerLoginForm.hidden = false;
+    if (playGoogleWrap && googleClientIdCache) playGoogleWrap.hidden = false;
+  });
+
+  playGCreateForm?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (playGCreateErr) playGCreateErr.textContent = "";
+    try {
+      const d = await window.GoonAPI.request("/api/auth/google", {
+        method: "POST",
+        body: JSON.stringify({ credential: pendingPlayGoogleCred, mode: "create", nickname: (playGNewNick?.value || "").trim() }),
+      });
+      if (playGoogleSetup) playGoogleSetup.hidden = true;
+      if (playerLoginForm) playerLoginForm.hidden = false;
+      setCurrentUser(d.user, { isNewUser: Boolean(d.created) });
+      showPlayerNotice(`Welcome ${d.user.username}! Google account connected.`, 4500);
+    } catch (e) {
+      if (playGCreateErr) playGCreateErr.textContent = e.message;
+    }
+  });
+
+  playGLinkForm?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (playGLinkErr) playGLinkErr.textContent = "";
+    try {
+      const d = await window.GoonAPI.request("/api/auth/google", {
+        method: "POST",
+        body: JSON.stringify({
+          credential: pendingPlayGoogleCred,
+          mode: "link",
+          linkUsername: (playGLinkNick?.value || "").trim(),
+          linkPassword: playGLinkPass?.value || "",
+        }),
+      });
+      if (playGoogleSetup) playGoogleSetup.hidden = true;
+      if (playerLoginForm) playerLoginForm.hidden = false;
+      setCurrentUser(d.user, { isNewUser: false });
+      showPlayerNotice(`Google linked to ${d.user.username}! All progress kept.`, 4800);
+    } catch (e) {
+      if (playGLinkErr) playGLinkErr.textContent = e.message;
+    }
+  });
+
+  async function ensureGoogleClientConfig() {
+    if (googleClientIdCache) return googleClientIdCache;
+    try {
+      const cfg = await (await fetch("/api/public/auth-config")).json();
+      if (cfg && cfg.googleEnabled && cfg.googleClientId) {
+        googleClientIdCache = cfg.googleClientId;
+      }
+    } catch (_) {}
+    return googleClientIdCache;
+  }
+
+  function loadGoogleSdk() {
+    if (googleSdkLoaded && window.google?.accounts?.id) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const existing = document.querySelector('script[src="https://accounts.google.com/gsi/client"]');
+      if (existing) {
+        if (window.google?.accounts?.id) {
+          googleSdkLoaded = true;
+          return resolve(true);
+        }
+        existing.addEventListener("load", () => { googleSdkLoaded = true; resolve(true); });
+        existing.addEventListener("error", () => resolve(false));
+        return;
+      }
+      const s = document.createElement("script");
+      s.src = "https://accounts.google.com/gsi/client";
+      s.async = true;
+      s.defer = true;
+      s.onload = () => { googleSdkLoaded = true; resolve(true); };
+      s.onerror = () => resolve(false);
+      document.head.appendChild(s);
+    });
+  }
+
+  async function initPlayLoginGoogleButton() {
+    if (!playGoogleWrap || !playGoogleBtnSlot) return;
+    const cid = await ensureGoogleClientConfig();
+    if (!cid) return;
+    const ok = await loadGoogleSdk();
+    if (!ok || !window.google?.accounts?.id) return;
+    window.google.accounts.id.initialize({
+      client_id: cid,
+      callback: async (response) => {
+        if (playerLoginError) playerLoginError.textContent = "";
+        try {
+          const d = await window.GoonAPI.request("/api/auth/google", {
+            method: "POST",
+            body: JSON.stringify({ credential: response.credential }),
+          });
+          if (d.needsSetup) {
+            pendingPlayGoogleCred = response.credential;
+            if (playGoogleEmail) playGoogleEmail.textContent = d.message || d.googleEmail || "Google verified";
+            if (playGNewNick) playGNewNick.value = d.suggestedName || "";
+            if (d.suggestLink && playGLinkNick) playGLinkNick.value = d.suggestedName || "";
+            if (playerLoginForm) playerLoginForm.hidden = true;
+            if (playGoogleWrap) playGoogleWrap.hidden = true;
+            if (playGoogleSetup) playGoogleSetup.hidden = false;
+            setPlayGoogleTab(d.suggestLink ? "link" : "create");
+            return;
+          }
+          setCurrentUser(d.user, { isNewUser: Boolean(d.created) });
+          showPlayerNotice(`Welcome back, ${d.user.username}!`, 3500);
+        } catch (e) {
+          if (playerLoginError) playerLoginError.textContent = e.message;
+        }
+      },
+    });
+    playGoogleBtnSlot.innerHTML = "";
+    playGoogleWrap.hidden = false;
+    window.google.accounts.id.renderButton(playGoogleBtnSlot, {
+      theme: "outline",
+      size: "large",
+      width: 260,
+      shape: "pill",
+    });
+  }
+
+  async function renderProfileGoogleSection() {
+    if (!profileGoogleBox || !profileGoogleStatus || !profileGoogleBtnSlot) return;
+    if (!currentPlayer || currentPlayer.role === "admin") {
+      profileGoogleBox.hidden = true;
+      return;
+    }
+    if (currentPlayer.googleLinked) {
+      profileGoogleBox.hidden = false;
+      profileGoogleStatus.textContent = currentPlayer.googleEmail
+        ? `✅ Google Linked (${currentPlayer.googleEmail})`
+        : "✅ Google Account Linked";
+      profileGoogleBtnSlot.innerHTML = "";
+      return;
+    }
+    const cid = await ensureGoogleClientConfig();
+    if (!cid) {
+      profileGoogleBox.hidden = true;
+      return;
+    }
+    const ok = await loadGoogleSdk();
+    if (!ok || !window.google?.accounts?.id) {
+      profileGoogleBox.hidden = true;
+      return;
+    }
+    profileGoogleBox.hidden = false;
+    profileGoogleStatus.textContent = "Link Google for 1-tap login (keeps all progress):";
+    profileGoogleBtnSlot.innerHTML = "";
+    window.google.accounts.id.initialize({
+      client_id: cid,
+      callback: async (response) => {
+        try {
+          const d = await window.GoonAPI.request("/api/player/link-google", {
+            method: "POST",
+            body: JSON.stringify({ credential: response.credential }),
+          });
+          currentPlayer.googleLinked = true;
+          currentPlayer.googleEmail = d.googleEmail || "";
+          profileGoogleStatus.textContent = d.googleEmail
+            ? `✅ Google Linked (${d.googleEmail})`
+            : "✅ Google Account Linked";
+          profileGoogleBtnSlot.innerHTML = "";
+          showPlayerNotice("Google account linked! All progress & rank kept.", 4500);
+        } catch (e) {
+          showPlayerNotice(e.message || "Could not link Google account.", 4500);
+        }
+      },
+    });
+    window.google.accounts.id.renderButton(profileGoogleBtnSlot, {
+      theme: "outline",
+      size: "medium",
+      width: 240,
+      text: "continue_with",
+      shape: "pill",
+    });
+  }
+
+  initPlayLoginGoogleButton();
 
   updateHud();
   fetchServerConfig();

@@ -67,6 +67,8 @@ class SoundEngine {
 
     // Active miss-streak audio (so Stop can silence it cleanly)
     this.activeMissSource = null;
+    // Admin toggle for the synthesized default shoot pew/pop sound
+    this.builtinShootEnabled = true;
   }
 
   unlock() {
@@ -237,25 +239,50 @@ class SoundEngine {
         shoot: new Set(),
       };
 
-      // 1. Load manifest.json if present (works on all static hosts)
-      try {
-        const resp = await fetch(this.manifestUrl, { cache: "no-cache" });
-        if (resp.ok) {
-          const manifest = await resp.json();
-          if (manifest.buzzFirst && typeof manifest.buzzFirst === "string") {
-            this.firstBuzzUrl = manifest.buzzFirst;
-            sets.buzz.add(manifest.buzzFirst);
-          }
-          for (const key of ["buzz", "hit", "miss", "shoot"]) {
-            if (Array.isArray(manifest[key])) {
-              for (const item of manifest[key]) {
-                if (typeof item === "string" && item.trim()) sets[key].add(item.trim());
+      // 1. Load live server audio pools from /api/config (includes state packs & disabled default filters!)
+      let loadedFromServer = false;
+      if (window.GoonAPI?.request) {
+        try {
+          const cfgData = await window.GoonAPI.request("/api/config", { method: "GET" });
+          const srvAudio = cfgData && cfgData.audio;
+          if (srvAudio && typeof srvAudio === "object") {
+            loadedFromServer = true;
+            this.builtinShootEnabled = srvAudio.builtinShootEnabled !== false;
+            if (srvAudio.buzzFirst && typeof srvAudio.buzzFirst === "string") {
+              this.firstBuzzUrl = srvAudio.buzzFirst;
+            }
+            for (const key of ["buzz", "hit", "miss", "shoot"]) {
+              if (Array.isArray(srvAudio[key])) {
+                for (const item of srvAudio[key]) {
+                  if (typeof item === "string" && item.trim()) sets[key].add(item.trim());
+                }
               }
             }
           }
+        } catch (_) {}
+      }
+
+      // 2. Fallback to static manifest.json only when server /api/config did not supply pools
+      if (!loadedFromServer) {
+        try {
+          const resp = await fetch(this.manifestUrl, { cache: "no-cache" });
+          if (resp.ok) {
+            const manifest = await resp.json();
+            if (manifest.buzzFirst && typeof manifest.buzzFirst === "string") {
+              this.firstBuzzUrl = manifest.buzzFirst;
+              sets.buzz.add(manifest.buzzFirst);
+            }
+            for (const key of ["buzz", "hit", "miss", "shoot"]) {
+              if (Array.isArray(manifest[key])) {
+                for (const item of manifest[key]) {
+                  if (typeof item === "string" && item.trim()) sets[key].add(item.trim());
+                }
+              }
+            }
+          }
+        } catch (_) {
+          // Fine if manifest missing or file://
         }
-      } catch (_) {
-        // Fine if manifest missing or file://
       }
 
       // 2. Include any browser-saved local:// clips uploaded in static/Vercel mode
@@ -269,9 +296,9 @@ class SoundEngine {
         } catch (_) {}
       }
 
-      // 3. Auto-scan folders on local dev servers (skip on static hosts like Vercel to avoid extra 404s)
+      // 3. Auto-scan folders only when server /api/config wasn't available
       const folderKeys = ["buzz", "hit", "miss", "shoot"];
-      if (!window.GoonAPI?.isStaticMode?.()) {
+      if (!loadedFromServer && !window.GoonAPI?.isStaticMode?.()) {
         await Promise.all(
           folderKeys.map(async (key) => {
             const discovered = await this._scanFolderListing(`audio/${key}`);
@@ -753,6 +780,7 @@ class SoundEngine {
   playGunShot() {
     if (!this.unlock() || !this.ctx || this.muted) return;
     if (this._playPoolOneShot("shoot", 0.9)) return;
+    if (this.builtinShootEnabled === false) return;
 
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();

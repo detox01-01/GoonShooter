@@ -15,9 +15,8 @@
   const IDB_STORE = "audioClips";
 
   const PBKDF2_ITERS = 100000;
-  // Salted PBKDF2-SHA256 hash of default admin credentials (no plaintext password stored)
-  const DEFAULT_ADMIN_SALT = "95702233e2c063d9cca4fea07c794076";
-  const DEFAULT_ADMIN_HASH = "04b5ddd69bf193fc2028b705449446c4f364a873a2374d2e391f938f2ea6d214";
+  // Admin credentials & hashes are NEVER stored in client-side code!
+  // Admin authenticates strictly server-side via /admin-portal → /api/admin/login.
 
   const DEFAULT_CONFIG = {
     gameTitle: "Goon Shooter",
@@ -121,36 +120,10 @@
 
   function ensureStaticUsers() {
     const data = readLS(LS_USERS, null);
-    const defaultAdmin = {
-      username: "admin",
-      role: "admin",
-      salt: DEFAULT_ADMIN_SALT,
-      hash: DEFAULT_ADMIN_HASH,
-      bestScore: 0,
-      loginCount: 0,
-      totalPlays: 0,
-      playsByDay: {},
-      levelsCompleted: 0,
-      highestLevel: 0,
-      progress: null,
-      createdAt: Math.floor(Date.now() / 1000),
-      lastLoginAt: null,
-      lastPlayedAt: null,
-    };
-
-    // Always preserve existing stored users (non-destructive migration)
     if (data && Array.isArray(data.users)) {
-      const hasAdmin = data.users.some(
-        (u) => u && (u.role === "admin" || String(u.username || "").toLowerCase() === "admin")
-      );
-      if (!hasAdmin) {
-        data.users.unshift(defaultAdmin);
-        writeLS(LS_USERS, data);
-      }
       return data;
     }
-
-    const seeded = { users: [defaultAdmin] };
+    const seeded = { users: [] };
     writeLS(LS_USERS, seeded);
     return seeded;
   }
@@ -188,6 +161,8 @@
       accountId: u.accountId || String(u.createdAt || ""),
       bestScore: Number(u.bestScore) || 0,
       avatar: u.avatar || null,
+      customFace: u.customFace || null,
+      customFaceScale: Number(u.customFaceScale) || 1.05,
       highestLevel: Number(u.highestLevel) || 0,
       levelsCompleted: Number(u.levelsCompleted) || 0,
       progress: u.progress || null,
@@ -422,6 +397,52 @@
       target.hash = hash;
       writeLS(LS_USERS, data);
       return { ok: true, staticMode: true };
+    }
+
+    if (cleanUrl === "/api/player/location" && m === "POST") {
+      const me = getStaticSessionUser();
+      if (!me) throw new Error("Login required");
+      const data = ensureStaticUsers();
+      const u = data.users.find((x) => x.username.toLowerCase() === me.username.toLowerCase());
+      if (u) {
+        u.location = {
+          city: String(body.city || "").trim().slice(0, 64),
+          region: String(body.region || "").trim().slice(0, 64),
+          country: String(body.country || "").trim().slice(0, 64),
+          source: "ip-fallback",
+          updatedAt: Math.floor(Date.now() / 1000),
+        };
+        writeLS(LS_USERS, data);
+      }
+      return { ok: true, staticMode: true };
+    }
+
+    if (cleanUrl === "/api/player/face" && m === "POST") {
+      const me = getStaticSessionUser();
+      if (!me) throw new Error("Login required");
+      const dataUrl = String(body.dataUrl || "");
+      const scale = Math.max(0.5, Math.min(2.0, Number(body.faceScale) || 1.05));
+      const data = ensureStaticUsers();
+      const u = data.users.find((x) => x.username.toLowerCase() === me.username.toLowerCase());
+      if (u) {
+        u.customFace = dataUrl;
+        u.customFaceScale = scale;
+        writeLS(LS_USERS, data);
+      }
+      return { ok: true, customFace: dataUrl, customFaceScale: scale, staticMode: true };
+    }
+
+    if (cleanUrl === "/api/player/face" && m === "DELETE") {
+      const me = getStaticSessionUser();
+      if (!me) throw new Error("Login required");
+      const data = ensureStaticUsers();
+      const u = data.users.find((x) => x.username.toLowerCase() === me.username.toLowerCase());
+      if (u) {
+        u.customFace = null;
+        u.customFaceScale = 1.05;
+        writeLS(LS_USERS, data);
+      }
+      return { ok: true, customFace: null, staticMode: true };
     }
 
     if (cleanUrl === "/api/player/avatar" && m === "POST") {
@@ -955,6 +976,7 @@
           highestLevel: Number(u.highestLevel) || 0,
           currentLevel: Number((u.progress || {}).level) || 1,
           bestScore: Number(u.bestScore) || 0,
+          location: u.location && typeof u.location === "object" ? u.location : null,
         };
       });
       users.sort((a, b) => (b.lastLoginAt || 0) - (a.lastLoginAt || 0));
@@ -984,6 +1006,19 @@
         }
       } catch (_) {}
       return { ok: true, removed: target.username, staticMode: true };
+    }
+
+    if (cleanUrl === "/api/audio/default-toggle" && m === "POST") {
+      const me = getStaticSessionUser();
+      if (!me || me.role !== "admin") throw new Error("Admin access required");
+      const cfg = getStaticConfig();
+      const set = new Set(Array.isArray(cfg.disabledDefaultAudio) ? cfg.disabledDefaultAudio : []);
+      if (body.disabled) set.add(String(body.path || ""));
+      else set.delete(String(body.path || ""));
+      cfg.disabledDefaultAudio = Array.from(set);
+      writeLS(LS_CONFIG, cfg);
+      const audio = await getCombinedStaticAudio();
+      return { ok: true, config: cfg, audio: { ...audio, disabledDefaultAudio: cfg.disabledDefaultAudio, builtinShootEnabled: !set.has("builtin://shoot"), defaultPools: audio, statePools: {}, audioStates: [] }, staticMode: true };
     }
 
     if (cleanUrl.startsWith("/api/audio/") && m === "POST") {
@@ -1098,9 +1133,28 @@
     }
   }
 
+  let adminScriptPromise = null;
+  function ensureAdminScript() {
+    if (window.GoonAdmin) return Promise.resolve(window.GoonAdmin);
+    if (adminScriptPromise) return adminScriptPromise;
+    adminScriptPromise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "/admin.js?v=11";
+      s.async = true;
+      s.onload = () => resolve(window.GoonAdmin || null);
+      s.onerror = () => {
+        adminScriptPromise = null;
+        reject(new Error("Could not load admin panel script"));
+      };
+      document.body.appendChild(s);
+    });
+    return adminScriptPromise;
+  }
+
   window.GoonAPI = {
     request,
     isStaticMode: () => staticMode,
     getLocalAudioClipMap,
+    ensureAdminScript,
   };
 })();

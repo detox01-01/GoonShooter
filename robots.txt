@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /data/
+Disallow: /scripts/
+
+Sitemap: https://goonshooter.vercel.app/sitemap.xml

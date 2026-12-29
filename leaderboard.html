@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Top 50 Leaderboard — Goon Shooter</title>
+  <meta name="description" content="Check the live Goon Shooter global Top 50 leaderboard! See who holds the King Sniper crown, Silver Swatter badge, and Bronze Clapper rank." />
+  <meta property="og:title" content="Top 50 Leaderboard — Goon Shooter" />
+  <meta property="og:image" content="https://goonshooter.vercel.app/icons/og-cover.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://goonshooter.vercel.app/icons/og-cover.jpg" />
+  <link rel="canonical" href="https://goonshooter.vercel.app/leaderboard" />
+  <meta name="theme-color" content="#1e2638" />
+  <link rel="icon" type="image/svg+xml" href="/icons/logo.svg" />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/pages.css?v=6" />
+</head>
+<body class="pg-lb-page" data-content-page="leaderboard">
+  <header class="pg-nav">
+    <div class="pg-nav-inner">
+      <a class="pg-brand" href="/"><img src="/icons/logo.svg" alt="Goon Shooter logo" width="36" height="36" /><span>Goon Shooter</span></a>
+      <nav class="pg-links">
+        <a href="/" class="hide-sm">Home</a>
+        <a href="/leaderboard" class="active">Ranks</a>
+        <a href="/how-to-play" class="hide-sm">How to Play</a>
+        <a href="/play" class="pg-btn primary nav-cta">▶ Play</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="pg-wrap">
+    <div class="pg-lb-head">
+      <div style="min-width:0;">
+        <h1 id="lbTitle" class="pg-h1" style="font-size:clamp(1.45rem,4vw,2.3rem);margin:0;">🏆 Top 50 Leaderboard</h1>
+        <p id="lbSub" style="margin:4px 0 0;color:rgba(246,239,224,0.82);font-weight:700;font-size:0.86rem;">Live rankings across all players.</p>
+      </div>
+      <a id="lbCtaBtn" href="/play" class="pg-btn primary pg-lb-head-cta">Beat These Scores →</a>
+    </div>
+
+    <div class="pg-note-card pg-lb-card">
+      <div class="pg-tape" aria-hidden="true"></div>
+      <div class="pg-lb-scroll">
+        <table class="pg-lb-table">
+          <thead>
+            <tr>
+              <th class="col-rank">#</th>
+              <th class="col-player">Player</th>
+              <th class="col-lvl">Lvl</th>
+              <th class="col-acc">Acc</th>
+              <th class="col-stars">Stars</th>
+              <th class="col-pts">Pts</th>
+            </tr>
+          </thead>
+          <tbody id="lbBody">
+            <tr><td colspan="6" style="text-align:center;color:var(--ink-soft);padding:20px;">Loading leaderboard…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <footer class="pg-footer">
+    <div class="pg-footer-inner">
+      <span>© Goon Shooter • <a href="https://www.instagram.com/goon_shooter.in/?utm_source=ig_web_button_share_sheet" target="_blank" rel="noopener noreferrer">@goon_shooter.in</a></span>
+      <nav class="pg-footer-links">
+        <a href="/">Home</a>
+        <a href="/play">Play</a>
+        <a href="/how-to-play">How to Play</a>
+        <a href="/privacy">Privacy</a>
+        <a href="/terms">Terms</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script>
+    (async () => {
+      const esc = (s) => String(s || "").replace(/[<>&"']/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&#39;" }[c]));
+      const medal = (r) => (r === 1 ? "👑1" : r === 2 ? "🥈2" : r === 3 ? "🥉3" : `#${r}`);
+      try {
+        const res = await fetch("/api/leaderboard?limit=50");
+        const data = await res.json();
+        const rows = Array.isArray(data.leaderboard) ? data.leaderboard : [];
+        const sub = document.getElementById("lbSub");
+        if (sub) sub.textContent = `${data.totalRanked || rows.length} ranked player(s) • Updated every 30s`;
+        const body = document.getElementById("lbBody");
+        if (!rows.length) {
+          body.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:22px;">No ranked players yet — be the first King Sniper!</td></tr>`;
+          return;
+        }
+        body.innerHTML = rows
+          .map((p, idx) => {
+            const r = p.rank || idx + 1;
+            const cls = r <= 3 ? `rank-${r}` : "";
+            return `<tr class="${cls}">
+              <td class="col-rank"><strong>${medal(r)}</strong></td>
+              <td class="col-player" title="${esc(p.username)}"><strong>${esc(p.username)}</strong></td>
+              <td class="col-lvl">${p.highestLevel || 1}</td>
+              <td class="col-acc">${p.accuracy || 0}%</td>
+              <td class="col-stars">${p.totalStars || 0}★</td>
+              <td class="col-pts"><strong>${Number(p.rating || 0).toLocaleString()}</strong></td>
+            </tr>`;
+          })
+          .join("");
+      } catch (_) {
+        document.getElementById("lbBody").innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--red);padding:20px;">Could not load leaderboard right now.</td></tr>`;
+      }
+    })();
+  </script>
+  <script src="/site-content-loader.js?v=7"></script>
+</body>
+</html>

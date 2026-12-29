@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Admin Portal — Goon Shooter</title>
+  <meta name="robots" content="noindex, nofollow, noarchive" />
+  <meta name="theme-color" content="#1e2638" />
+  <link rel="icon" type="image/svg+xml" href="/icons/logo.svg" />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/pages.css?v=6" />
+</head>
+<body>
+  <header class="pg-nav">
+    <div class="pg-nav-inner">
+      <a class="pg-brand" href="/"><img src="/icons/logo.svg" alt="logo" width="30" height="30" /><span>Admin Portal</span></a>
+      <nav class="pg-links"><a href="/play" class="pg-btn sm">← Back to Game</a></nav>
+    </div>
+  </header>
+
+  <main class="pg-auth-wrap">
+    <div class="pg-note-card">
+      <div class="pg-tape" aria-hidden="true"></div>
+
+      <!-- Signed-out View -->
+      <div id="apLoginWrap">
+        <h1 style="font-family:var(--font-display);margin:0 0 6px;font-size:1.55rem;">🔐 Admin Sign-In</h1>
+        <p style="margin:0 0 14px;color:var(--ink-soft);font-size:0.88rem;font-weight:700;">
+          Separate hardened admin session (8h). You can stay signed in as any normal player on <code>/play</code> to test while keeping Admin Panel &amp; Cheats unlocked.
+        </p>
+        <form id="apForm" novalidate>
+          <label class="pg-field">
+            <span>Admin Username</span>
+            <input id="apUser" type="text" autocomplete="username" value="admin" required />
+          </label>
+          <label class="pg-field">
+            <span>Admin Password</span>
+            <input id="apPass" type="password" autocomplete="current-password" placeholder="Enter admin password" required />
+          </label>
+          <label id="apTotpField" class="pg-field">
+            <span>6-Digit Authenticator Code <small id="apTotpHint">(if 2FA enabled)</small></span>
+            <input id="apTotp" type="text" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="123456" />
+          </label>
+          <p id="apErr" class="pg-err" aria-live="polite"></p>
+          <button type="submit" class="pg-btn primary big full">Verify &amp; Unlock Admin</button>
+        </form>
+      </div>
+
+      <!-- Authenticated View -->
+      <div id="apDoneWrap" hidden>
+        <h1 style="font-family:var(--font-display);margin:0 0 8px;font-size:1.5rem;">✅ Admin Verified</h1>
+        <p id="apMeta" style="margin:0 0 16px;color:var(--ink-soft);font-size:0.9rem;font-weight:700;"></p>
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <button id="apPlayAdminBtn" type="button" class="pg-btn primary big full">🛠️ Admin Panel &amp; Game Tester →</button>
+          <a href="/content-editor" class="pg-btn full">📝 Open Site Content Editor →</a>
+          <button id="apLockBtn" type="button" class="pg-btn danger full">🔒 Lock Admin Session</button>
+        </div>
+        <p style="margin:14px 0 0;font-size:0.8rem;color:var(--ink-soft);text-align:center;">
+          No nickname popup needed! Opens <code>/play</code> directly with Admin Panel &amp; Cheats unlocked (and stays hidden from the leaderboard).
+        </p>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    (async () => {
+      const loginWrap = document.getElementById("apLoginWrap");
+      const doneWrap = document.getElementById("apDoneWrap");
+      const form = document.getElementById("apForm");
+      const uEl = document.getElementById("apUser");
+      const pEl = document.getElementById("apPass");
+      const tEl = document.getElementById("apTotp");
+      const tHint = document.getElementById("apTotpHint");
+      const errEl = document.getElementById("apErr");
+      const metaEl = document.getElementById("apMeta");
+      const lockBtn = document.getElementById("apLockBtn");
+      const playAdminBtn = document.getElementById("apPlayAdminBtn");
+
+      playAdminBtn.addEventListener("click", async () => {
+        try {
+          const res = await fetch("/api/admin/play-session", { method: "POST", credentials: "same-origin" });
+          if (!res.ok) throw new Error("Could not open admin game session.");
+          location.href = "/play";
+        } catch (err) {
+          alert(err.message || "Could not open game.");
+        }
+      });
+
+      async function check() {
+        try {
+          const res = await fetch("/api/admin/session", { credentials: "same-origin", cache: "no-store" });
+          const data = await res.json();
+          if (data.totpEnabled && tHint) tHint.textContent = "(REQUIRED)";
+          if (data.authenticated) {
+            loginWrap.hidden = true;
+            doneWrap.hidden = false;
+            const exp = data.expiresAt ? new Date(data.expiresAt).toLocaleTimeString() : "8h";
+            metaEl.textContent = `Signed in as ${data.username} • 2FA: ${data.totpEnabled ? "ON" : "Off (enable in Account tab)"} • Expires ~${exp}`;
+            return;
+          }
+        } catch (_) {}
+        loginWrap.hidden = false;
+        doneWrap.hidden = true;
+      }
+
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        errEl.textContent = "";
+        try {
+          const res = await fetch("/api/admin/login", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username: uEl.value.trim(), password: pEl.value, totpCode: tEl.value.trim() }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            if (data.requireTotp) tEl.focus();
+            throw new Error(data.error || "Sign-in failed.");
+          }
+          pEl.value = "";
+          tEl.value = "";
+          await check();
+        } catch (err) {
+          errEl.textContent = err.message || "Sign-in failed.";
+        }
+      });
+
+      lockBtn.addEventListener("click", async () => {
+        await fetch("/api/admin/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+        await check();
+      });
+
+      await check();
+    })();
+  </script>
+</body>
+</html>

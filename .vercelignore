@@ -3,7 +3,11 @@ __pycache__
 *.pyc
 data/users.json
 data/sessions.json
+data/admin_*.json
+data/feedbacks.json
+data/announcements.json
 data/*.tmp
+scripts/
 audio/README.txt
 .git
 .gitignore

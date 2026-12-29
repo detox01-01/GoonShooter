@@ -168,6 +168,7 @@
   const playerNicknameInput = document.getElementById("playerNicknameInput");
   const playerPasswordInput = document.getElementById("playerPasswordInput");
   const playerLoginError = document.getElementById("playerLoginError");
+  let playNickCtrl = null;
 
   let currentPlayer = null;
   let noticeTimer = null;
@@ -332,6 +333,20 @@
     themeOverride: 0,
   };
 
+  const ADMIN_INF_POWERS_KEY = "gs_admin_inf_powers_v1";
+
+  function resetAdminCheats(clearStorage = true) {
+    adminCheats.infiniteAmmo = false;
+    adminCheats.infinitePowers = false;
+    adminCheats.godMode = false;
+    adminCheats.slowMo = false;
+    adminCheats.powerCutOverride = false;
+    adminCheats.themeOverride = 0;
+    if (clearStorage) {
+      try { sessionStorage.removeItem(ADMIN_INF_POWERS_KEY); } catch (_) {}
+    }
+  }
+
   function getLevelsApi() {
     return window.GoonLevels || null;
   }
@@ -362,7 +377,7 @@
   function getCurrentTheme() {
     const api = getLevelsApi();
     if (api && api.getThemeForLevel) {
-      return api.getThemeForLevel(level, adminCheats.themeOverride);
+      return api.getThemeForLevel(level, isAdminPlayer() ? adminCheats.themeOverride : 0);
     }
     return getCurrentBlueprint().theme;
   }
@@ -376,21 +391,27 @@
   function setAdminSession(active) {
     adminSessionActive = Boolean(active);
     if (adminSessionActive) {
+      try {
+        adminCheats.infinitePowers = sessionStorage.getItem(ADMIN_INF_POWERS_KEY) === "1";
+      } catch (_) {}
       window.GoonAPI?.ensureAdminScript?.().catch(() => {});
+    } else {
+      resetAdminCheats(true);
     }
     if (adminQuickBtn) adminQuickBtn.hidden = !adminSessionActive;
+    updateAmmoHud();
     updatePowersHud();
     updateStageMetaHud();
   }
 
   function isPowerCutActive() {
     if (activeEncounterPowers.flash) return false;
-    if (adminCheats.powerCutOverride) return true;
+    if (isAdminPlayer() && adminCheats.powerCutOverride) return true;
     return Boolean(getCurrentBlueprint().powerCut);
   }
 
   function isSlowMoActive() {
-    return activeEncounterPowers.slow || adminCheats.slowMo;
+    return activeEncounterPowers.slow || (isAdminPlayer() && adminCheats.slowMo);
   }
 
   // Dynamic slow-mo speed factor: lower levels get VERY slow; faster higher levels get dramatically slowed too!
@@ -857,7 +878,7 @@
       if (hitStreak >= 3) streakPill.textContent = `🔥 ${hitStreak}× STREAK`;
     }
     if (strikesPill) {
-      const activeStrikes = strikesMax > 0 && !adminCheats.godMode;
+      const activeStrikes = strikesMax > 0 && !(isAdminPlayer() && adminCheats.godMode);
       strikesPill.hidden = !activeStrikes;
       if (activeStrikes) {
         strikesPill.textContent = "❤️".repeat(Math.max(0, strikesLeft)) + "🖤".repeat(Math.max(0, strikesMax - strikesLeft));
@@ -1059,6 +1080,14 @@
     const cap = getMaxPowerCap(levelTarget);
     const req = getStreakRequiredForLevel(level);
 
+    // When admin's Infinite Powers cheat is ON, keep real powerCharges untouched and don't pause gameplay!
+    if (isAdminPlayer() && adminCheats.infinitePowers) {
+      showRewardBanner("∞", `${hitStreak}-HIT STREAK!`, "Infinite Powers ON", false, 950);
+      burstCelebrationParticles(width * 0.5, height * 0.42);
+      updatePowersHud();
+      return;
+    }
+
     // Filter to powers that still have room under the per-type cap
     const available = unlocked.filter((id) => (Number(powerCharges[id]) || 0) < cap);
     if (available.length === 0) {
@@ -1167,7 +1196,7 @@
   }
 
   function isShotReady() {
-    if (adminCheats.infiniteAmmo && running && encounter.phase === "flyby" && mosquitoes.length > 0) {
+    if (isAdminPlayer() && adminCheats.infiniteAmmo && running && encounter.phase === "flyby" && mosquitoes.length > 0) {
       return true;
     }
     return running && encounter.phase === "flyby" && mosquitoes.length > 0 && encounter.shotsLeft > 0;
@@ -1391,13 +1420,15 @@
     strikesMax = bp.strikes || 0;
     strikesLeft = strikesMax;
     if (bp.unlockThemeBanner && !resumeState) {
-      const capNow = getMaxPowerCap(levelTarget);
-      if (level === 6 && powerCharges.flash < 1) {
-        powerCharges.flash = Math.min(capNow, 1);
-      } else if (level === 11 && powerCharges.slow < 1) {
-        powerCharges.slow = Math.min(capNow, 1);
-      } else if (level === 16 && powerCharges.magnet < 1) {
-        powerCharges.magnet = Math.min(capNow, 1);
+      if (!(isAdminPlayer() && adminCheats.infinitePowers)) {
+        const capNow = getMaxPowerCap(levelTarget);
+        if (level === 6 && powerCharges.flash < 1) {
+          powerCharges.flash = Math.min(capNow, 1);
+        } else if (level === 11 && powerCharges.slow < 1) {
+          powerCharges.slow = Math.min(capNow, 1);
+        } else if (level === 16 && powerCharges.magnet < 1) {
+          powerCharges.magnet = Math.min(capNow, 1);
+        }
       }
       showPlayerNotice(`✨ ${bp.unlockThemeBanner}`, 2400);
     }
@@ -1497,6 +1528,8 @@
   function completeLevel() {
     running = false;
     levelCompleted = true;
+    pendingChoiceCount = 0;
+    renderPowerChoicePicker();
     sound.stopMosquitoTaunt();
     resetEncounter();
     mosquitoes = [];
@@ -1748,14 +1781,15 @@
     }
 
     // Fair Heart Rule: ONLY remove a heart if the player actually attempted to shoot and missed!
-    if (strikesMax > 0 && attemptedShot && !adminCheats.godMode) {
+    const godActive = isAdminPlayer() && adminCheats.godMode;
+    if (strikesMax > 0 && attemptedShot && !godActive) {
       strikesLeft = Math.max(0, strikesLeft - 1);
       if (strikesLeft <= 0) {
         updateStageMetaHud();
         triggerDengueFail();
         return;
       }
-    } else if (strikesMax > 0 && !attemptedShot && !adminCheats.godMode) {
+    } else if (strikesMax > 0 && !attemptedShot && !godActive) {
       showPlayerNotice("No shot fired — heart saved!", 1400);
     }
     updateStageMetaHud();
@@ -1765,6 +1799,8 @@
   function triggerDengueFail() {
     running = false;
     levelCompleted = false;
+    pendingChoiceCount = 0;
+    renderPowerChoicePicker();
     sound.stopMosquitoTaunt();
     resetEncounter();
     mosquitoes = [];
@@ -2205,7 +2241,7 @@
       return;
     }
 
-    if (!adminCheats.infiniteAmmo) {
+    if (!(isAdminPlayer() && adminCheats.infiniteAmmo)) {
       encounter.shotsLeft = Math.max(0, (Number(encounter.shotsLeft) || 0) - 1);
     }
     const isZap = zapNextShot || activeEncounterPowers.zap;
@@ -6019,6 +6055,7 @@
       if (playerLoginModal) {
         playerLoginModal.hidden = false;
         playerLoginError.textContent = "";
+        if (playNickCtrl && !playerNicknameInput.value.trim()) playNickCtrl.rollNew(true);
         playerNicknameInput?.focus();
       }
     }
@@ -6042,6 +6079,16 @@
       setCurrentUser(null);
     }
   }
+
+  playNickCtrl = window.GoonUsername
+    ? window.GoonUsername.attach(playerNicknameInput, {
+        counterEl: document.getElementById("playNickCounter"),
+        statusEl: document.getElementById("playNickStatus"),
+        shuffleBtn: document.getElementById("playNickShuffle"),
+        autoFill: false,
+        strictNew: false,
+      })
+    : null;
 
   if (playerLoginForm) {
     playerLoginForm.addEventListener("submit", async (ev) => {
@@ -6070,7 +6117,12 @@
                 body: JSON.stringify({ username, password }),
               });
               const d = await resp.json();
-              if (!resp.ok) throw new Error(d.error || "Could not sign in.");
+              if (!resp.ok) {
+                const e = new Error(d.error || "Could not sign in.");
+                e.status = resp.status;
+                e.data = d;
+                throw e;
+              }
               return d;
             })();
         playerPasswordInput.value = "";
@@ -6089,6 +6141,10 @@
           showPlayerNotice(`Welcome back, ${data.user.username}!`, 3500);
         }
       } catch (err) {
+        const ed = (err && err.data) || {};
+        if (ed.code === "NICK_TAKEN" && ed.suggestedUsername && playNickCtrl) {
+          playNickCtrl.applySuggestion(ed.suggestedUsername, `Rolled fresh name: ${ed.suggestedUsername}`);
+        }
         playerLoginError.textContent = (err && err.message) || "Could not sign in.";
       }
     });
@@ -6994,8 +7050,27 @@
         updateStageMetaHud();
       }
 
-      // Broadcast any new global overtake announcements ONCE live + keep latest 7 (minus user-cleared ones)
-      const anns = getVisibleAnnouncements(data && data.announcements);
+      // Broadcast any new global announcements + personal @mention admin notifications ONCE live!
+      let combinedAnns = Array.isArray(data && data.announcements) ? data.announcements.slice() : [];
+      if (currentPlayer) {
+        try {
+          const meData = window.GoonAPI?.request
+            ? await window.GoonAPI.request("/api/leaderboard/me", { method: "GET" })
+            : await (await fetch("/api/leaderboard/me", { credentials: "same-origin", cache: "no-store" })).json();
+          const priv = Array.isArray(meData && meData.privateNotifications) ? meData.privateNotifications : [];
+          if (priv.length) {
+            const seenIds = new Set(combinedAnns.map((x) => x && x.id).filter(Boolean));
+            for (const p of priv) {
+              if (p && (!p.id || !seenIds.has(p.id))) {
+                combinedAnns.push(p);
+                if (p.id) seenIds.add(p.id);
+              }
+            }
+            combinedAnns.sort((a, b) => (Number(b && b.at) || 0) - (Number(a && a.at) || 0));
+          }
+        } catch (_) {}
+      }
+      const anns = getVisibleAnnouncements(combinedAnns);
       cachedAnnouncements = anns;
       const seen = loadSeenAnnIds();
       const unreadCount = anns.filter((a) => a && a.id && !seen.has(a.id)).length;
@@ -7009,7 +7084,7 @@
         const fresh = anns.filter((a) => a && a.id && !seen.has(a.id));
         if (fresh.length > 0 && (!isFirstLoad || (Math.floor(Date.now() / 1000) - (fresh[0].at || 0) < 300))) {
           // Only show live toast immediately to players currently online/visible; keep unread in Notifications!
-          showOvertakeToast(fresh[0].message, fresh[0].type === "admin");
+          showOvertakeToast(fresh[0].message, fresh[0].type === "admin" || fresh[0].type === "admin_dm");
           seen.add(fresh[0].id);
           saveSeenAnnIds(seen);
           const rem = anns.filter((a) => a && a.id && !seen.has(a.id)).length;
@@ -7039,8 +7114,14 @@
         if (a && a.id) seen.add(a.id);
         const card = document.createElement("div");
         const isAdminAnn = a.type === "admin";
-        card.className = `notif-item${a.rank === 1 ? " rank-1" : ""}${isAdminAnn ? " admin-ann" : ""}`;
-        if (isAdminAnn) {
+        const isAdminDm = a.type === "admin_dm";
+        card.className = `notif-item${a.rank === 1 ? " rank-1" : ""}${isAdminAnn ? " admin-ann" : ""}${isAdminDm ? " admin-dm" : ""}`;
+        if (isAdminDm) {
+          const badge = document.createElement("span");
+          badge.className = "notif-admin-tag dm";
+          badge.textContent = "🎯 Personal Message from Admin";
+          card.appendChild(badge);
+        } else if (isAdminAnn) {
           const badge = document.createElement("span");
           badge.className = "notif-admin-tag";
           badge.textContent = "📢 Admin Announcement";
@@ -7269,8 +7350,10 @@
       return { ok: true, message: `Jumped to Level ${n} (${getCurrentTheme().name})!` };
     }
     if (cmd === "BOSS") {
-      forceNextBoss = true;
       if (!running) beginLevel(level, { resetTotalScore: false });
+      pendingChoiceCount = 0;
+      renderPowerChoicePicker();
+      forceNextBoss = true;
       resetEncounter();
       spawnTimer = 0.2;
       updateStageMetaHud();
@@ -7297,14 +7380,21 @@
       updateStageMetaHud();
       return { ok: true, message: `God Mode (Unlimited Strikes): ${adminCheats.godMode ? "ON" : "OFF"}` };
     }
-    if (cmd === "POWERS" || cmd === "COOL") {
+    if (cmd === "POWERS" || cmd === "COOL" || cmd === "INFINITY") {
       adminCheats.infinitePowers = !adminCheats.infinitePowers;
-      if (adminCheats.infinitePowers) {
-        const cap = getMaxPowerCap(levelTarget);
-        powerCharges = { slow: cap, magnet: cap, flash: cap, zap: cap };
+      try {
+        if (adminCheats.infinitePowers) sessionStorage.setItem(ADMIN_INF_POWERS_KEY, "1");
+        else sessionStorage.removeItem(ADMIN_INF_POWERS_KEY);
+      } catch (_) {}
+      if (adminCheats.infinitePowers && pendingChoiceCount > 0) {
+        pendingChoiceCount = 0;
+        renderPowerChoicePicker();
       }
       updatePowersHud();
-      return { ok: true, message: `Infinite Superpowers: ${adminCheats.infinitePowers ? "ON (never runs out!)" : "OFF"}` };
+      return {
+        ok: true,
+        message: `Infinite Superpowers: ${adminCheats.infinitePowers ? "ON (stays ∞ until you turn it OFF!)" : "OFF (restored real charges)"}`,
+      };
     }
     if (cmd === "SLOW") {
       adminCheats.slowMo = !adminCheats.slowMo;
@@ -7338,7 +7428,22 @@
   // ---------------------------------------------------------
   let googleClientIdCache = "";
   let googleSdkLoaded = false;
+  let googleGsiInitialized = false;
   let pendingPlayGoogleCred = "";
+
+  function ensureGoogleInitialized(cid) {
+    if (googleGsiInitialized || !window.google?.accounts?.id) return;
+    googleGsiInitialized = true;
+    window.google.accounts.id.initialize({
+      client_id: cid,
+      callback: (response) => {
+        if (currentPlayer && playerProfileModal && !playerProfileModal.hidden) {
+          return handleProfileGoogleLink(response);
+        }
+        return handlePlayGoogleLogin(response);
+      },
+    });
+  }
 
   const profileGoogleBox = document.getElementById("profileGoogleBox");
   const profileGoogleStatus = document.getElementById("profileGoogleStatus");
@@ -7377,9 +7482,27 @@
     if (playGoogleWrap && googleClientIdCache) playGoogleWrap.hidden = false;
   });
 
+  const playGNewNickCtrl = window.GoonUsername
+    ? window.GoonUsername.attach(playGNewNick, {
+        counterEl: document.getElementById("playGNewNickCounter"),
+        statusEl: document.getElementById("playGNewNickStatus"),
+        shuffleBtn: document.getElementById("playGNewNickShuffle"),
+        autoFill: false,
+        strictNew: true,
+      })
+    : null;
+
   playGCreateForm?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (playGCreateErr) playGCreateErr.textContent = "";
+    if (playGNewNickCtrl) {
+      const v = playGNewNickCtrl.validate();
+      if (!v.valid) {
+        if (playGCreateErr) playGCreateErr.textContent = v.error || "Choose a valid username (3–10 chars).";
+        playGNewNick?.focus();
+        return;
+      }
+    }
     try {
       const d = await window.GoonAPI.request("/api/auth/google", {
         method: "POST",
@@ -7390,6 +7513,10 @@
       setCurrentUser(d.user, { isNewUser: Boolean(d.created) });
       showPlayerNotice(`Welcome ${d.user.username}! Google account connected.`, 4500);
     } catch (e) {
+      const ed = (e && e.data) || {};
+      if (ed.code === "NICK_TAKEN" && ed.suggestedUsername && playGNewNickCtrl) {
+        playGNewNickCtrl.applySuggestion(ed.suggestedUsername, `Rolled fresh name: ${ed.suggestedUsername}`);
+      }
       if (playGCreateErr) playGCreateErr.textContent = e.message;
     }
   });
@@ -7450,39 +7577,65 @@
     });
   }
 
+  async function handlePlayGoogleLogin(response) {
+    if (playerLoginError) playerLoginError.textContent = "";
+    try {
+      const d = await window.GoonAPI.request("/api/auth/google", {
+        method: "POST",
+        body: JSON.stringify({ credential: response.credential }),
+      });
+      if (d.needsSetup) {
+        pendingPlayGoogleCred = response.credential;
+        if (playGoogleEmail) playGoogleEmail.textContent = d.message || d.googleEmail || "Google verified";
+        const freshName = d.suggestedUsername || (window.GoonUsername ? window.GoonUsername.generateLocalCandidate("primary") : "");
+        if (playGNewNickCtrl && freshName) {
+          playGNewNickCtrl.applySuggestion(freshName, "Suggested for you — edit or tap 🎲");
+        } else if (playGNewNick) {
+          playGNewNick.value = freshName || d.suggestedName || "";
+        }
+        if (d.suggestLink && playGLinkNick) playGLinkNick.value = d.suggestedName || "";
+        if (playerLoginForm) playerLoginForm.hidden = true;
+        if (playGoogleWrap) playGoogleWrap.hidden = true;
+        if (playGoogleSetup) playGoogleSetup.hidden = false;
+        setPlayGoogleTab(d.suggestLink ? "link" : "create");
+        return;
+      }
+      setCurrentUser(d.user, { isNewUser: Boolean(d.created) });
+      showPlayerNotice(`Welcome back, ${d.user.username}!`, 3500);
+    } catch (e) {
+      if (playerLoginError) playerLoginError.textContent = e.message;
+    }
+  }
+
+  async function handleProfileGoogleLink(response) {
+    try {
+      const d = await window.GoonAPI.request("/api/player/link-google", {
+        method: "POST",
+        body: JSON.stringify({ credential: response.credential }),
+      });
+      if (currentPlayer) {
+        currentPlayer.googleLinked = true;
+        currentPlayer.googleEmail = d.googleEmail || "";
+      }
+      if (profileGoogleStatus) {
+        profileGoogleStatus.textContent = d.googleEmail
+          ? `✅ Google Linked (${d.googleEmail})`
+          : "✅ Google Account Linked";
+      }
+      if (profileGoogleBtnSlot) profileGoogleBtnSlot.innerHTML = "";
+      showPlayerNotice("Google account linked! All progress & rank kept.", 4500);
+    } catch (e) {
+      showPlayerNotice(e.message || "Could not link Google account.", 4500);
+    }
+  }
+
   async function initPlayLoginGoogleButton() {
     if (!playGoogleWrap || !playGoogleBtnSlot) return;
     const cid = await ensureGoogleClientConfig();
     if (!cid) return;
     const ok = await loadGoogleSdk();
     if (!ok || !window.google?.accounts?.id) return;
-    window.google.accounts.id.initialize({
-      client_id: cid,
-      callback: async (response) => {
-        if (playerLoginError) playerLoginError.textContent = "";
-        try {
-          const d = await window.GoonAPI.request("/api/auth/google", {
-            method: "POST",
-            body: JSON.stringify({ credential: response.credential }),
-          });
-          if (d.needsSetup) {
-            pendingPlayGoogleCred = response.credential;
-            if (playGoogleEmail) playGoogleEmail.textContent = d.message || d.googleEmail || "Google verified";
-            if (playGNewNick) playGNewNick.value = d.suggestedName || "";
-            if (d.suggestLink && playGLinkNick) playGLinkNick.value = d.suggestedName || "";
-            if (playerLoginForm) playerLoginForm.hidden = true;
-            if (playGoogleWrap) playGoogleWrap.hidden = true;
-            if (playGoogleSetup) playGoogleSetup.hidden = false;
-            setPlayGoogleTab(d.suggestLink ? "link" : "create");
-            return;
-          }
-          setCurrentUser(d.user, { isNewUser: Boolean(d.created) });
-          showPlayerNotice(`Welcome back, ${d.user.username}!`, 3500);
-        } catch (e) {
-          if (playerLoginError) playerLoginError.textContent = e.message;
-        }
-      },
-    });
+    ensureGoogleInitialized(cid);
     playGoogleBtnSlot.innerHTML = "";
     playGoogleWrap.hidden = false;
     window.google.accounts.id.renderButton(playGoogleBtnSlot, {
@@ -7520,26 +7673,7 @@
     profileGoogleBox.hidden = false;
     profileGoogleStatus.textContent = "Link Google for 1-tap login (keeps all progress):";
     profileGoogleBtnSlot.innerHTML = "";
-    window.google.accounts.id.initialize({
-      client_id: cid,
-      callback: async (response) => {
-        try {
-          const d = await window.GoonAPI.request("/api/player/link-google", {
-            method: "POST",
-            body: JSON.stringify({ credential: response.credential }),
-          });
-          currentPlayer.googleLinked = true;
-          currentPlayer.googleEmail = d.googleEmail || "";
-          profileGoogleStatus.textContent = d.googleEmail
-            ? `✅ Google Linked (${d.googleEmail})`
-            : "✅ Google Account Linked";
-          profileGoogleBtnSlot.innerHTML = "";
-          showPlayerNotice("Google account linked! All progress & rank kept.", 4500);
-        } catch (e) {
-          showPlayerNotice(e.message || "Could not link Google account.", 4500);
-        }
-      },
-    });
+    ensureGoogleInitialized(cid);
     window.google.accounts.id.renderButton(profileGoogleBtnSlot, {
       theme: "outline",
       size: "medium",

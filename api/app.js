@@ -43,13 +43,16 @@ const PREFIX_HIST = "gs:hist:"; // String: JSON { attemptHistory, levelStats }
 const KEY_LB_CACHE = "gs:lb_cache"; // String: precomputed Top 50 + announcements + builtAt
 const KEY_LB_TOP3_SNAP = "gs:lb_top3_snap";
 const KEY_LB_ANNOUNCEMENTS = "gs:lb_announcements";
+const KEY_PLAYER_NOTIFS = "gs:player_notifs"; // Private @mention admin notifications (NEVER in public lb_cache!)
+const MAX_PLAYER_NOTIFS = 50;
 const KEY_FEEDBACKS = "gs:feedbacks";
 const KEY_ADMIN_2FA = "gs:admin_2fa"; // String: JSON { enabled, secret, enabledAt }
 const KEY_ADMIN_2FA_PENDING = "gs:admin_totp_pending"; // String (EX 600): { secret, createdAt }
 const KEY_ADMIN_AUDIT = "gs:admin_audit"; // String: capped JSON array (max 100)
 const KEY_REVOKED = "gs:revoked_users"; // String: JSON map { lower(username): { revokedAt, accountId } }
 const PREFIX_ADMIN_RL = "gs:admin_rl:"; // String (EX 900): JSON { count, lockedUntil }
-const PREFIX_RATE = "gs:rl:"; // Lightweight per-IP rate limit keys
+const KEY_GOOGLE_SUBS = "gs:google_subs"; // Hash: googleSub -> lower(username) (O(1) Google login!)
+const KEY_GOOGLE_EMAILS = "gs:google_emails"; // Hash: lower(email) -> lower(username)
 
 const MAX_ANNOUNCEMENTS = 7;
 const MAX_FEEDBACKS = 200;
@@ -57,12 +60,17 @@ const MAX_AUDIT = 100;
 const ADMIN_RL_MAX_FAILS = 5;
 const ADMIN_RL_LOCK_SEC = 15 * 60;
 const LB_CACHE_TTL_MS = 25 * 1000;
+const LB_REBUILD_MIN_GAP_MS = 20 * 1000; // Throttle full HGETALL rebuilds during spikes
 
 // In-memory warm-instance micro-caches (saves Redis commands during traffic spikes)
 const memCache = {
   revoked: { data: null, exp: 0 },
   audioMeta: { data: null, exp: 0 },
   config: { data: null, exp: 0 },
+  siteContent: { data: null, exp: 0 },
+  lbCache: { data: null, exp: 0 },
+  playerNotifs: { data: null, exp: 0 },
+  lbRebuildAt: 0,
   rate: new Map(),
 };
 
@@ -397,7 +405,13 @@ function sendJson(res, status, obj, extraHeaders = {}) {
 async function readBody(req) {
   if (req.body && typeof req.body === "object") return req.body;
   if (typeof req.body === "string") {
-    return req.body.trim() ? JSON.parse(req.body) : {};
+    try {
+      return req.body.trim() ? JSON.parse(req.body) : {};
+    } catch (_) {
+      const e = new Error("Invalid JSON body");
+      e.status = 400;
+      throw e;
+    }
   }
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -405,7 +419,9 @@ async function readBody(req) {
     req.on("data", (chunk) => {
       total += chunk.length;
       if (total > 4.5 * 1024 * 1024) {
-        reject(new Error("Payload too large"));
+        const e = new Error("Payload too large");
+        e.status = 413;
+        reject(e);
         req.destroy();
         return;
       }
@@ -417,7 +433,9 @@ async function readBody(req) {
       try {
         resolve(JSON.parse(raw));
       } catch (_) {
-        reject(new Error("Invalid JSON body"));
+        const e = new Error("Invalid JSON body");
+        e.status = 400;
+        reject(e);
       }
     });
     req.on("error", reject);
@@ -571,10 +589,16 @@ async function ensureAdminUser() {
 }
 
 // Strip heavy blobs from user object before writing to `gs:users`
-async function saveUser(userObj) {
+async function saveUser(userObj, opts = {}) {
+  const createOnly = Boolean(opts && opts.createOnly);
   const lower = String(userObj.username || "").trim().toLowerCase();
-  if (!lower) return;
+  if (!lower) return false;
   const lean = { ...userObj };
+
+  if (createOnly) {
+    const inserted = await redisCmd("HSETNX", KEY_USERS, lower, JSON.stringify(lean));
+    return Number(inserted) === 1;
+  }
 
   if (lean.customFace && String(lean.customFace).startsWith("data:")) {
     await redisCmd(
@@ -606,6 +630,7 @@ async function saveUser(userObj) {
   }
 
   await redisCmd("HSET", KEY_USERS, lower, JSON.stringify(lean));
+  return true;
 }
 
 async function getUserByName(username) {
@@ -1005,7 +1030,35 @@ function computeLbEntry(u) {
 const RANK_TITLES = { 1: "King Sniper", 2: "Silver Swatter", 3: "Bronze Clapper" };
 const RANK_ICONS = { 1: "👑", 2: "🥈", 3: "🥉" };
 
-async function rebuildLeaderboardCache(recordOvertakes = true) {
+async function indexGoogleAccount(userObj) {
+  if (!userObj || !userObj.username) return;
+  const lower = String(userObj.username).trim().toLowerCase();
+  if (userObj.googleSub) {
+    await redisCmd("HSET", KEY_GOOGLE_SUBS, String(userObj.googleSub), lower).catch(() => {});
+  }
+  if (userObj.googleEmail) {
+    await redisCmd("HSET", KEY_GOOGLE_EMAILS, String(userObj.googleEmail).trim().toLowerCase(), lower).catch(() => {});
+  }
+}
+
+async function unindexGoogleAccount(userObj) {
+  if (!userObj) return;
+  if (userObj.googleSub) {
+    await redisCmd("HDEL", KEY_GOOGLE_SUBS, String(userObj.googleSub)).catch(() => {});
+  }
+  if (userObj.googleEmail) {
+    await redisCmd("HDEL", KEY_GOOGLE_EMAILS, String(userObj.googleEmail).trim().toLowerCase()).catch(() => {});
+  }
+}
+
+async function rebuildLeaderboardCache(recordOvertakes = true, force = false) {
+  const nowMs = Date.now();
+  if (!force && memCache.lbCache.data && nowMs - memCache.lbRebuildAt < LB_REBUILD_MIN_GAP_MS) {
+    memCache.lbDirty = true;
+    return memCache.lbCache.data;
+  }
+  memCache.lbRebuildAt = nowMs;
+  memCache.lbDirty = false;
   const users = await getAllUsers();
   const ranked = users
     .filter((u) => (u.role || "player") !== "admin")
@@ -1085,15 +1138,24 @@ async function rebuildLeaderboardCache(recordOvertakes = true) {
     announcements: announcements.slice().reverse(),
   };
   await redisCmd("SET", KEY_LB_CACHE, JSON.stringify(cacheObj));
+  memCache.lbCache = { data: cacheObj, exp: Date.now() + 15000 };
   return cacheObj;
 }
 
 async function getLeaderboardCache(maxAgeMs = LB_CACHE_TTL_MS) {
+  const nowMs = Date.now();
+  if (memCache.lbDirty && nowMs - memCache.lbRebuildAt >= LB_REBUILD_MIN_GAP_MS) {
+    return rebuildLeaderboardCache(true, true);
+  }
+  if (memCache.lbCache.data && memCache.lbCache.exp > nowMs) {
+    return memCache.lbCache.data;
+  }
   const cached = safeJsonParse(await redisCmd("GET", KEY_LB_CACHE).catch(() => null), null);
-  if (cached && Array.isArray(cached.top50) && Date.now() - (Number(cached.builtAt) || 0) < maxAgeMs) {
+  if (cached && Array.isArray(cached.top50) && nowMs - (Number(cached.builtAt) || 0) < maxAgeMs) {
+    memCache.lbCache = { data: cached, exp: nowMs + 15000 };
     return cached;
   }
-  return rebuildLeaderboardCache(true);
+  return rebuildLeaderboardCache(true, false);
 }
 
 function getMimeForAudio(filename) {
@@ -1113,6 +1175,114 @@ const ALLOWED_IMAGE_DATA_PREFIXES = [
 ];
 const SAFE_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const RESERVED_USERNAMES = new Set(["admin", "__proto__", "constructor", "prototype", "tostring", "valueof"]);
+
+// Instagram-style username rules for NEW accounts (3-10 chars, A-Z a-z 0-9 _, no leading/trailing _, no __)
+const NEW_USERNAME_RE = /^(?!_)(?!.*_$)(?!.*__)[A-Za-z0-9_]{3,10}$/;
+const SUGGEST_WORD1 = ["3AM", "Dark", "Fast", "Wild", "Late", "Pro", "Hot", "Mad", "Raw", "Top", "Sly", "Bad", "Ice", "Big", "Low"];
+const SUGGEST_WORD2 = ["Aim", "Shot", "Zap", "Clap", "Swat", "Hand", "King", "Buzz", "Ace", "Goon", "Hero", "Sniper", "Ninja", "Boss", "Snap"];
+const SUGGEST_SHORT1 = ["3AM", "Pro", "Hot", "Mad", "Raw", "Top", "Sly", "Bad", "Ice", "Big", "Low"];
+const SUGGEST_SHORT2 = ["Aim", "Zap", "Ace", "Shot", "Clap", "Buzz", "Swat"];
+const SUGGEST_FALLBACK = ["Sniper", "Tissue", "Buzz", "Coil", "Flash", "Swat", "Ninja", "Clap", "Shadow", "Killer"];
+
+function validateNewUsername(rawName) {
+  const name = String(rawName || "").trim();
+  if (!name) return { valid: false, error: "Username is required." };
+  if (/\s/.test(name)) return { valid: false, error: "No spaces allowed in username." };
+  if (name.length < 3) return { valid: false, error: "Username must be at least 3 characters." };
+  if (name.length > 10) return { valid: false, error: "Username must be 10 characters or less." };
+  if (!/^[A-Za-z0-9_]+$/.test(name)) return { valid: false, error: "Only letters, numbers, and _ are allowed." };
+  if (name.startsWith("_") || name.endsWith("_")) return { valid: false, error: "Username cannot start or end with _." };
+  if (name.includes("__")) return { valid: false, error: "No double underscores (__) allowed." };
+  if (!NEW_USERNAME_RE.test(name)) return { valid: false, error: "Use 3–10 characters: letters, numbers, and _." };
+  return { valid: true, username: name };
+}
+
+function isReservedUsername(name) {
+  const lower = String(name || "").trim().toLowerCase();
+  return RESERVED_USERNAMES.has(lower) || lower === getAdminUsername().toLowerCase();
+}
+
+function pickRandom(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function randomDigits(len) {
+  let out = "";
+  for (let i = 0; i < len; i++) out += String(Math.floor(Math.random() * 10));
+  return out;
+}
+
+function buildPrimaryCandidate() {
+  for (let i = 0; i < 20; i++) {
+    const w1 = pickRandom(SUGGEST_WORD1);
+    const w2 = pickRandom(SUGGEST_WORD2);
+    const cand = `${w1}_${w2}`;
+    if (cand.length <= 10 && NEW_USERNAME_RE.test(cand)) return cand;
+  }
+  return "3AM_Shot";
+}
+
+function buildFallbackACandidate() {
+  for (let i = 0; i < 20; i++) {
+    const w1 = pickRandom(SUGGEST_SHORT1);
+    const w2 = pickRandom(SUGGEST_SHORT2);
+    if (w1.length + w2.length <= 7) {
+      const cand = `${w1}_${w2}${randomDigits(2)}`;
+      if (cand.length <= 10 && NEW_USERNAME_RE.test(cand)) return cand;
+    }
+  }
+  return `3AM_Aim${randomDigits(2)}`;
+}
+
+function buildFallbackBCandidate() {
+  for (let i = 0; i < 20; i++) {
+    const w = pickRandom(SUGGEST_FALLBACK);
+    const maxDigits = Math.min(3, 10 - w.length - 1);
+    const dLen = maxDigits >= 3 && Math.random() < 0.5 ? 3 : 2;
+    if (maxDigits >= 2) {
+      const cand = `${w}_${randomDigits(dLen)}`;
+      if (cand.length <= 10 && NEW_USERNAME_RE.test(cand)) return cand;
+    }
+  }
+  return `Buzz_${randomDigits(3)}`;
+}
+
+async function isUsernameTaken(name) {
+  const lower = String(name || "").trim().toLowerCase();
+  if (!lower || isReservedUsername(lower)) return true;
+  const exists = await redisCmd("HEXISTS", KEY_USERS, lower);
+  return Number(exists) === 1;
+}
+
+async function generateAvailableUsername(checkTakenFn = isUsernameTaken) {
+  const seen = new Set();
+  // 1. Primary pattern: Word1_Word2 (<= 10 chars), up to 5 attempts
+  for (let i = 0; i < 5; i++) {
+    const cand = buildPrimaryCandidate();
+    const key = cand.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!(await checkTakenFn(cand))) return cand;
+  }
+  // 2. Fallback A: Short pair (<= 7 letters) + _ + 2 digits (<= 10 chars)
+  for (let i = 0; i < 5; i++) {
+    const cand = buildFallbackACandidate();
+    const key = cand.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!(await checkTakenFn(cand))) return cand;
+  }
+  // 3. Fallback B: Single 4-6 char word + _ + 2-3 digits (<= 10 chars)
+  for (let i = 0; i < 8; i++) {
+    const cand = buildFallbackBCandidate();
+    const key = cand.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!(await checkTakenFn(cand))) return cand;
+  }
+  // Last-resort guaranteed-length candidate
+  return `${pickRandom(["Zap", "Aim", "Raw", "Ace"])}_${randomDigits(5)}`.slice(0, 10);
+}
 
 function isSafeImageDataUrl(url) {
   const s = String(url || "").trim().toLowerCase();
@@ -1136,12 +1306,20 @@ function parseDataUrlBuffer(dataUrl, fallbackMime = "application/octet-stream") 
   return { mime: fallbackMime, buf: Buffer.from(comma >= 0 ? str.slice(comma + 1) : str, "base64") };
 }
 
+function safeDecode(s) {
+  try {
+    return decodeURIComponent(String(s || ""));
+  } catch (_) {
+    return String(s || "");
+  }
+}
+
 function extractRoute(req) {
-  if (req.query && req.query.__route) return decodeURIComponent(String(req.query.__route));
+  if (req.query && req.query.__route) return safeDecode(req.query.__route);
   const u = new URL(req.url || "/", "http://localhost");
   const qRoute = u.searchParams.get("__route");
-  if (qRoute) return decodeURIComponent(qRoute);
-  return decodeURIComponent(u.pathname);
+  if (qRoute) return safeDecode(qRoute);
+  return safeDecode(u.pathname);
 }
 
 // ---------------------------------------------------------
@@ -1188,10 +1366,14 @@ module.exports = async function handler(req, res) {
       return sendJson(res, 200, { ok: true, configured: true, db: "upstash" });
     }
 
-    // Public editable site content (Home, How to Play, Privacy Policy, Terms of Use) — Edge-cached!
+    // Public editable site content (Home, How to Play, Privacy Policy, Terms of Use) — Edge & mem-cached!
     if (route === "/api/content" && method === "GET") {
-      const saved = safeJsonParse(await redisCmd("GET", KEY_SITE_CONTENT).catch(() => null), null);
-      const data = saved && typeof saved === "object" ? saved : {};
+      let data = memCache.siteContent.data && memCache.siteContent.exp > Date.now() ? memCache.siteContent.data : null;
+      if (!data) {
+        const saved = safeJsonParse(await redisCmd("GET", KEY_SITE_CONTENT).catch(() => null), null);
+        data = saved && typeof saved === "object" ? saved : {};
+        memCache.siteContent = { data, exp: Date.now() + 30000 };
+      }
       return sendJson(
         res,
         200,
@@ -1302,6 +1484,7 @@ module.exports = async function handler(req, res) {
           audioHint: capStr(pageData.audioHint, 180),
           confirmText: capStr(pageData.confirmText, 50),
           leaveText: capStr(pageData.leaveText, 50),
+          leaveUrl: safeUrl(pageData.leaveUrl),
         };
       } else if (pageKey === "branding") {
         const prevB = allContent.branding && typeof allContent.branding === "object" ? allContent.branding : {};
@@ -1327,31 +1510,40 @@ module.exports = async function handler(req, res) {
       }
 
       const nowSec = Math.floor(Date.now() / 1000);
-      await redisCmd("SET", KEY_SITE_CONTENT, JSON.stringify({ content: allContent, updatedAt: nowSec }));
+      const savedPayload = { content: allContent, updatedAt: nowSec };
+      await redisCmd("SET", KEY_SITE_CONTENT, JSON.stringify(savedPayload));
+      memCache.siteContent = { data: savedPayload, exp: Date.now() + 30000 };
       await logAdminEvent("content_update", `Updated page: ${pageKey}`, req);
       return sendJson(res, 200, { ok: true, page: pageKey, content: allContent, updatedAt: nowSec });
     }
 
-    // Config & lightweight audio URL index (ZERO blob HGETALL!)
+    // Config & lightweight audio URL index (ZERO blob HGETALL; skips user lookup if no regional audio exists!)
     if (route === "/api/config" && method === "GET") {
       const isAdmin = Boolean(await getAdminSession(req));
       const config = await getConfig(!isAdmin);
       const wantAll = isAdmin && reqUrl.searchParams.get("admin") === "1";
+      const meta = await getAudioMeta(wantAll);
+      const hasRegionalAudio = meta.items.some((it) => normalizeRegionCode(it.region || "default") !== "default");
 
       let playerRegion = "default";
-      const me = await getCurrentUser(req, false).catch(() => null);
-      if (me && me.username) {
-        const u = await getUserByName(me.username).catch(() => null);
-        if (u && u.location && u.location.region) playerRegion = u.location.region;
-      }
-      if (playerRegion === "default") {
+      if (hasRegionalAudio) {
         const hdrReg = String((req.headers && req.headers["x-vercel-ip-country-region"]) || "").trim();
-        if (hdrReg) playerRegion = hdrReg;
+        if (hdrReg) {
+          playerRegion = hdrReg;
+        } else {
+          const me = await getCurrentUser(req, false).catch(() => null);
+          if (me && me.username) {
+            const u = await getUserByName(me.username).catch(() => null);
+            if (u && u.location && u.location.region) playerRegion = u.location.region;
+          }
+        }
       }
       const audio = await getCombinedAudio(playerRegion, config, wantAll);
       const cacheHdr = wantAll
         ? "no-store, max-age=0"
-        : "private, max-age=30, stale-while-revalidate=120";
+        : hasRegionalAudio
+          ? "private, max-age=30, stale-while-revalidate=120"
+          : "public, s-maxage=30, stale-while-revalidate=120";
       return sendJson(res, 200, { config, audio }, { "Cache-Control": cacheHdr });
     }
 
@@ -1426,7 +1618,9 @@ module.exports = async function handler(req, res) {
       const branding = allContent.branding && typeof allContent.branding === "object" ? { ...allContent.branding } : {};
       branding[slot] = url;
       allContent.branding = branding;
-      await redisCmd("SET", KEY_SITE_CONTENT, JSON.stringify({ content: allContent, updatedAt: Math.floor(ver / 1000) }));
+      const savedPayload = { content: allContent, updatedAt: Math.floor(ver / 1000) };
+      await redisCmd("SET", KEY_SITE_CONTENT, JSON.stringify(savedPayload));
+      memCache.siteContent = { data: savedPayload, exp: Date.now() + 30000 };
       await logAdminEvent("media_upload", `Updated site image: ${slot}`, req);
       return sendJson(res, 200, { ok: true, slot, url, content: allContent });
     }
@@ -1443,14 +1637,16 @@ module.exports = async function handler(req, res) {
         delete allContent.branding[slot];
       }
       const nowSec = Math.floor(Date.now() / 1000);
-      await redisCmd("SET", KEY_SITE_CONTENT, JSON.stringify({ content: allContent, updatedAt: nowSec }));
+      const savedPayload = { content: allContent, updatedAt: nowSec };
+      await redisCmd("SET", KEY_SITE_CONTENT, JSON.stringify(savedPayload));
+      memCache.siteContent = { data: savedPayload, exp: Date.now() + 30000 };
       await logAdminEvent("media_reset", `Reset site image: ${slot}`, req);
       return sendJson(res, 200, { ok: true, slot, content: allContent });
     }
 
     // Cached public avatar endpoint (keeps `gs:users` tiny!)
     if (route.startsWith("/api/avatar/") && method === "GET") {
-      const lower = decodeURIComponent(route.slice("/api/avatar/".length)).trim().toLowerCase();
+      const lower = safeDecode(route.slice("/api/avatar/".length)).trim().toLowerCase();
       if (!lower) return sendJson(res, 404, { error: "Avatar not found" });
       let dataUrl = await redisCmd("GET", `${PREFIX_AVATAR}${lower}`).catch(() => null);
       if (!dataUrl) {
@@ -1488,8 +1684,9 @@ module.exports = async function handler(req, res) {
       const parts = rest.split("/");
       if (parts.length !== 2) return sendJson(res, 400, { error: "Invalid audio path" });
       const cat = parts[0];
-      const fname = parts[1];
-      if (!fname || fname.includes("..") || fname.includes("/") || fname.includes("\\")) {
+      let fname = parts[1];
+      try { fname = decodeURIComponent(fname); } catch (_) {}
+      if (!ALLOWED_AUDIO_CATEGORIES.has(cat) || !fname || fname.includes("..") || fname.includes("/") || fname.includes("\\")) {
         return sendJson(res, 400, { error: "Invalid audio path" });
       }
       const rec = safeJsonParse(await redisCmd("HGET", KEY_AUDIO_CUSTOM, `${cat}/${fname}`), null);
@@ -1508,10 +1705,10 @@ module.exports = async function handler(req, res) {
       const rest = route.slice("/api/audio/blob-state/".length);
       const parts = rest.split("/");
       if (parts.length !== 3) return sendJson(res, 400, { error: "Invalid state audio path" });
-      const reg = normalizeRegionCode(decodeURIComponent(parts[0]));
+      const reg = normalizeRegionCode(safeDecode(parts[0]));
       const cat = parts[1];
-      const fname = decodeURIComponent(parts[2]);
-      if (!fname || fname.includes("..") || fname.includes("/") || fname.includes("\\")) {
+      const fname = safeDecode(parts[2]);
+      if (!ALLOWED_AUDIO_CATEGORIES.has(cat) || !fname || fname.includes("..") || fname.includes("/") || fname.includes("\\")) {
         return sendJson(res, 400, { error: "Invalid audio path" });
       }
       const rec = safeJsonParse(await redisCmd("HGET", KEY_AUDIO_CUSTOM, `state:${reg}/${cat}/${fname}`), null);
@@ -1552,11 +1749,14 @@ module.exports = async function handler(req, res) {
       const body = await readBody(req);
       const region = normalizeRegionCode(body.region || "default");
       const safe = String(body.filename || "clip.wav").replace(/[^a-zA-Z0-9._-]+/g, "_");
+      if (!safe || safe.includes("..") || safe.startsWith(".")) {
+        return sendJson(res, 400, { error: "Invalid audio filename." });
+      }
       const ext = path.extname(safe).toLowerCase();
       if (!ALLOWED_AUDIO_EXTS.has(ext)) return sendJson(res, 400, { error: "Unsupported audio format" });
       const dataUrl = String(body.dataBase64 || "");
-      if (!dataUrl || dataUrl.length > 2.2 * 1024 * 1024) {
-        return sendJson(res, 400, { error: "Audio file too large after compression (keep under ~1.6 MB)." });
+      if (!dataUrl || !/^data:audio\/[a-z0-9.+-]+;base64,/i.test(dataUrl) || dataUrl.length > 2.2 * 1024 * 1024) {
+        return sendJson(res, 400, { error: "Upload a valid audio file under ~1.6 MB after compression." });
       }
       const key = region === "default" ? `${cat}/${safe}` : `state:${region}/${cat}/${safe}`;
       await redisCmd(
@@ -1604,7 +1804,7 @@ module.exports = async function handler(req, res) {
     if (route.startsWith("/api/audio-states/") && method === "DELETE") {
       const admin = await requireAdminAuth(req, res, true);
       if (!admin) return;
-      const code = normalizeRegionCode(decodeURIComponent(route.slice("/api/audio-states/".length)).trim());
+      const code = normalizeRegionCode(safeDecode(route.slice("/api/audio-states/".length)).trim());
       if (!code || code === "default") return sendJson(res, 400, { error: "Cannot delete Default audio pack" });
       const meta = await getAudioMeta(true);
       const prefix = `state:${code}/`;
@@ -1636,9 +1836,9 @@ module.exports = async function handler(req, res) {
       const parts = rest.split("/");
       let delKey = "";
       if (parts.length === 2) {
-        delKey = `${parts[0]}/${decodeURIComponent(parts[1])}`;
+        delKey = `${parts[0]}/${safeDecode(parts[1])}`;
       } else if (parts.length === 4 && parts[0] === "state") {
-        delKey = `state:${normalizeRegionCode(decodeURIComponent(parts[1]))}/${parts[2]}/${decodeURIComponent(parts[3])}`;
+        delKey = `state:${normalizeRegionCode(safeDecode(parts[1]))}/${parts[2]}/${safeDecode(parts[3])}`;
       } else {
         return sendJson(res, 400, { error: "Invalid audio delete path" });
       }
@@ -1861,7 +2061,37 @@ module.exports = async function handler(req, res) {
       });
     }
 
+    if (route === "/api/auth/suggest-username" && method === "GET") {
+      if (!checkMemRateLimit("suguser", clientIp, 40, 60000)) {
+        return sendJson(res, 429, { error: "Too many requests. Please wait a moment." });
+      }
+      const username = await generateAvailableUsername();
+      return sendJson(res, 200, { username });
+    }
+
+    if (route === "/api/auth/check-username" && method === "GET") {
+      if (!checkMemRateLimit("chkuser", clientIp, 60, 60000)) {
+        return sendJson(res, 429, { error: "Too many checks. Please wait a moment." });
+      }
+      const u = new URL(req.url || "/", "http://localhost");
+      const raw = String(u.searchParams.get("u") || "").trim();
+      const v = validateNewUsername(raw);
+      if (!v.valid) {
+        return sendJson(res, 200, { valid: false, available: false, reason: v.error });
+      }
+      if (isReservedUsername(v.username)) {
+        return sendJson(res, 200, { valid: true, available: false, reason: "That username is already taken." });
+      }
+      const taken = await isUsernameTaken(v.username);
+      return sendJson(res, 200, {
+        valid: true,
+        available: !taken,
+        reason: taken ? "Already taken — try tapping 🎲" : "Available!",
+      });
+    }
+
     if (route === "/api/auth/login" && method === "POST") {
+      if (!isValidOrigin(req)) return sendJson(res, 403, { error: "Invalid request origin." });
       if (!checkMemRateLimit("login", clientIp, 25, 60000)) {
         return sendJson(res, 429, { error: "Too many login attempts. Please wait a moment." });
       }
@@ -1873,7 +2103,7 @@ module.exports = async function handler(req, res) {
       }
       if (!username) return sendJson(res, 400, { error: "Nickname is required!" });
       if (username.length > 32) return sendJson(res, 400, { error: "Nickname must be 32 characters or less." });
-      if (RESERVED_USERNAMES.has(username.toLowerCase()) || username.toLowerCase() === getAdminUsername().toLowerCase()) {
+      if (isReservedUsername(username)) {
         return sendJson(res, 403, { error: "That nickname is not available. Please choose another!" });
       }
 
@@ -1889,9 +2119,18 @@ module.exports = async function handler(req, res) {
       let created = false;
 
       if (!matched) {
+        const v = validateNewUsername(username);
+        if (!v.valid) {
+          const suggestedUsername = await generateAvailableUsername().catch(() => buildPrimaryCandidate());
+          return sendJson(res, 400, {
+            error: v.error,
+            code: "INVALID_USERNAME",
+            suggestedUsername,
+          });
+        }
         const { salt, hash } = hashPassword(password);
         matched = {
-          username,
+          username: v.username,
           accountId: crypto.randomBytes(8).toString("hex"),
           role: "player",
           salt,
@@ -1944,7 +2183,20 @@ module.exports = async function handler(req, res) {
           matched.location = { city: bc, region: br, country: bco, source: "ip-fallback", updatedAt: nowSec };
         }
       }
-      await saveUser(matched);
+      if (created) {
+        const inserted = await saveUser(matched, { createOnly: true });
+        if (!inserted) {
+          const suggestedUsername = await generateAvailableUsername().catch(() => buildFallbackBCandidate());
+          return sendJson(res, 409, {
+            error: `"${matched.username}" was just claimed a second ago! Try "${suggestedUsername}" instead.`,
+            code: "NICK_TAKEN",
+            suggestedUsername,
+          });
+        }
+      } else {
+        await saveUser(matched);
+      }
+      await indexGoogleAccount(matched);
 
       const face = await getUserFace(matched.username, matched);
       const token = signToken(buildPlayerSessionPayload(matched), getPlayerSecret());
@@ -1981,6 +2233,7 @@ module.exports = async function handler(req, res) {
     // - mode === "create" -> creates new player with chosen unique nickname
     // - mode === "link"   -> verifies existing nickname + password & attaches googleSub
     if (route === "/api/auth/google" && method === "POST") {
+      if (!isValidOrigin(req)) return sendJson(res, 403, { error: "Invalid request origin." });
       if (!checkMemRateLimit("glogin", clientIp, 20, 60000)) {
         return sendJson(res, 429, { error: "Too many attempts. Please wait a moment." });
       }
@@ -2002,11 +2255,37 @@ module.exports = async function handler(req, res) {
       const gEmail = String(gData.email || "").trim().slice(0, 120);
       const rawSuggest = String(gData.name || (gEmail ? gEmail.split("@")[0] : "") || "Player").trim().slice(0, 32);
       const mode = String(body.mode || "").trim().toLowerCase();
-      const allUsers = await getAllUsers();
-      let matched = allUsers.find((u) => u.googleSub && u.googleSub === sub);
-      const emailConflict = !matched && gEmail
-        ? allUsers.find((u) => u.googleEmail && u.googleEmail.toLowerCase() === gEmail.toLowerCase() && u.googleSub && u.googleSub !== sub)
-        : null;
+      // O(1) Google index lookup first (falls back to scan only if index misses / legacy record)
+      let matched = null;
+      let allUsersCache = null;
+      const loadAllOnce = async () => {
+        if (!allUsersCache) allUsersCache = await getAllUsers();
+        return allUsersCache;
+      };
+      const indexedSubName = await redisCmd("HGET", KEY_GOOGLE_SUBS, sub).catch(() => null);
+      if (indexedSubName) {
+        const cand = await getUserByName(indexedSubName);
+        if (cand && cand.googleSub === sub) matched = cand;
+      }
+      if (!matched) {
+        const allUsers = await loadAllOnce();
+        matched = allUsers.find((u) => u.googleSub && u.googleSub === sub) || null;
+        if (matched) await indexGoogleAccount(matched);
+      }
+      let emailConflict = null;
+      if (!matched && gEmail) {
+        const indexedEmailName = await redisCmd("HGET", KEY_GOOGLE_EMAILS, gEmail.toLowerCase()).catch(() => null);
+        if (indexedEmailName) {
+          const ec = await getUserByName(indexedEmailName);
+          if (ec && ec.googleEmail && ec.googleEmail.toLowerCase() === gEmail.toLowerCase() && ec.googleSub && ec.googleSub !== sub) {
+            emailConflict = ec;
+          }
+        } else {
+          const allUsers = await loadAllOnce();
+          emailConflict = allUsers.find((u) => u.googleEmail && u.googleEmail.toLowerCase() === gEmail.toLowerCase() && u.googleSub && u.googleSub !== sub) || null;
+          if (emailConflict) await indexGoogleAccount(emailConflict);
+        }
+      }
       if (emailConflict) {
         return sendJson(res, 409, {
           error: `The Google email ${gEmail} is already linked to another player account. Please sign in with your existing nickname & password or use a different Google account.`,
@@ -2033,7 +2312,7 @@ module.exports = async function handler(req, res) {
         }
         const usedDefault = linkPw === "";
         if (usedDefault) linkPw = "1234";
-        const target = allUsers.find((u) => u.username.toLowerCase() === linkNick.toLowerCase());
+        const target = await getUserByName(linkNick);
         if (!target || (target.role || "player") === "admin") {
           return sendJson(res, 404, {
             error: `No existing player found named "${linkNick}". Switch to "New Player" to create it!`,
@@ -2061,15 +2340,30 @@ module.exports = async function handler(req, res) {
         matched = target;
         linked = true;
       } else if (mode === "create") {
-        const chosen = String(body.nickname || "").trim().slice(0, 32);
-        if (!chosen) return sendJson(res, 400, { error: "Please choose a nickname to play!" });
-        if (RESERVED_USERNAMES.has(chosen.toLowerCase()) || chosen.toLowerCase() === getAdminUsername().toLowerCase()) {
-          return sendJson(res, 403, { error: "That nickname is not available. Please pick another!" });
+        const chosenRaw = String(body.nickname || "").trim();
+        const v = validateNewUsername(chosenRaw);
+        if (!v.valid) {
+          const suggestedUsername = await generateAvailableUsername().catch(() => buildPrimaryCandidate());
+          return sendJson(res, 400, {
+            error: v.error,
+            code: "INVALID_USERNAME",
+            suggestedUsername,
+          });
         }
-        if (allUsers.some((u) => u.username.toLowerCase() === chosen.toLowerCase())) {
+        const chosen = v.username;
+        if (isReservedUsername(chosen)) {
+          const suggestedUsername = await generateAvailableUsername().catch(() => buildPrimaryCandidate());
+          return sendJson(res, 403, {
+            error: "That username is not available. Please pick another!",
+            suggestedUsername,
+          });
+        }
+        if (await isUsernameTaken(chosen)) {
+          const suggestedUsername = await generateAvailableUsername().catch(() => buildFallbackBCandidate());
           return sendJson(res, 409, {
-            error: `The nickname "${chosen}" already exists! If it's yours, switch to "Have a Nickname?" to link ${gEmail || "your Google account"} and keep all your progress.`,
+            error: `The username "${chosen}" already exists! If it's yours, switch to "Have a Nickname?" to link ${gEmail || "your Google account"} — or try "${suggestedUsername}".`,
             code: "NICK_TAKEN",
+            suggestedUsername,
           });
         }
         const { salt, hash } = hashPassword(crypto.randomBytes(24).toString("hex"));
@@ -2095,17 +2389,20 @@ module.exports = async function handler(req, res) {
         created = true;
         linked = true;
       } else {
-        const exactNameMatch = allUsers.some(
-          (u) => (u.role || "player") !== "admin" && !u.googleSub && u.username.toLowerCase() === rawSuggest.toLowerCase()
+        const existingMatch = await getUserByName(rawSuggest);
+        const exactNameMatch = Boolean(
+          existingMatch && (existingMatch.role || "player") !== "admin" && !existingMatch.googleSub
         );
+        const suggestedUsername = await generateAvailableUsername();
         return sendJson(res, 200, {
           needsSetup: true,
-          suggestedName: rawSuggest,
+          suggestedName: exactNameMatch ? rawSuggest : suggestedUsername,
+          suggestedUsername,
           googleEmail: gEmail,
           suggestLink: exactNameMatch,
           message: exactNameMatch
             ? `No account is linked to ${gEmail || "this Google account"} yet — and a player named "${rawSuggest}" already exists! If that's you, switch to "Have a Nickname?" to link your progress.`
-            : `No Goon Shooter account is linked to ${gEmail || "this Google account"} yet. Pick a nickname to start fresh, or choose "Have a Nickname?" to link an existing account.`,
+            : `No Goon Shooter account is linked to ${gEmail || "this Google account"} yet. Pick a username to start fresh, or choose "Have a Nickname?" to link an existing account.`,
         });
       }
 
@@ -2121,7 +2418,20 @@ module.exports = async function handler(req, res) {
         if (lc || lr || lco) matched.location = { city: lc, region: lr, country: lco, source: "vercel-ip", updatedAt: nowSec };
       }
 
-      await saveUser(matched);
+      if (created) {
+        const inserted = await saveUser(matched, { createOnly: true });
+        if (!inserted) {
+          const suggestedUsername = await generateAvailableUsername().catch(() => buildFallbackBCandidate());
+          return sendJson(res, 409, {
+            error: `"${matched.username}" was just claimed a second ago! Try "${suggestedUsername}" instead.`,
+            code: "NICK_TAKEN",
+            suggestedUsername,
+          });
+        }
+      } else {
+        await saveUser(matched);
+      }
+      await indexGoogleAccount(matched);
       const face = await getUserFace(matched.username, matched);
       const token = signToken(buildPlayerSessionPayload(matched), getPlayerSecret());
       return sendJson(
@@ -2176,15 +2486,23 @@ module.exports = async function handler(req, res) {
 
       const sub = String(gData.sub || "");
       const gEmail = String(gData.email || "").trim().slice(0, 120);
-      const allUsers = await getAllUsers();
-      const target = allUsers.find((u) => u.username.toLowerCase() === me.username.toLowerCase());
+      const target = await getUserByName(me.username);
       if (!target) return sendJson(res, 404, { error: "Account not found." });
       if ((target.role || "player") === "admin") {
         return sendJson(res, 403, { error: "This account cannot be linked to Google." });
       }
-      const conflict = allUsers.find(
-        (u) => u.googleSub && u.googleSub === sub && u.username.toLowerCase() !== target.username.toLowerCase()
-      );
+      let conflict = null;
+      const indexedSubName = await redisCmd("HGET", KEY_GOOGLE_SUBS, sub).catch(() => null);
+      if (indexedSubName && indexedSubName !== target.username.toLowerCase()) {
+        const ec = await getUserByName(indexedSubName);
+        if (ec && ec.googleSub === sub) conflict = ec;
+      } else if (!indexedSubName) {
+        const allUsers = await getAllUsers();
+        conflict = allUsers.find(
+          (u) => u.googleSub && u.googleSub === sub && u.username.toLowerCase() !== target.username.toLowerCase()
+        ) || null;
+        if (conflict) await indexGoogleAccount(conflict);
+      }
       if (conflict) {
         return sendJson(res, 409, {
           error: `This Google email (${gEmail || "account"}) is already linked to "${conflict.username}". Sign in with Google on /login to use that account, or pick a different Google email.`,
@@ -2194,10 +2512,15 @@ module.exports = async function handler(req, res) {
       target.googleSub = sub;
       if (gEmail) target.googleEmail = gEmail;
       await saveUser(target);
+      await indexGoogleAccount(target);
       return sendJson(res, 200, { ok: true, googleLinked: true, googleEmail: gEmail });
     }
 
     if (route === "/api/auth/logout" && method === "POST") {
+      if (!isValidOrigin(req)) return sendJson(res, 403, { error: "Invalid request origin." });
+      if (!checkMemRateLimit("logout", clientIp, 15, 60000)) {
+        return sendJson(res, 429, { error: "Too many requests." });
+      }
       const cookies = parseCookies(req.headers && req.headers.cookie);
       const rawToken = cookies[SESSION_COOKIE_NAME];
       if (rawToken && !rawToken.startsWith("v2.")) {
@@ -2235,6 +2558,9 @@ module.exports = async function handler(req, res) {
     // ---------------------------------------------------------
     if (route === "/api/player/avatar" && method === "POST") {
       if (!isValidOrigin(req)) return sendJson(res, 403, { error: "Invalid request origin." });
+      if (!checkMemRateLimit("avatar", clientIp, 6, 60000)) {
+        return sendJson(res, 429, { error: "Too many photo uploads. Please wait a minute." });
+      }
       const me = await getCurrentUser(req, false);
       if (!me) return sendJson(res, 401, { error: "Login required" });
       const body = await readBody(req);
@@ -2262,6 +2588,7 @@ module.exports = async function handler(req, res) {
     }
 
     if (route === "/api/player/location" && method === "POST") {
+      if (!isValidOrigin(req)) return sendJson(res, 403, { error: "Invalid request origin." });
       if (!checkMemRateLimit("loc", clientIp, 15, 60000)) {
         return sendJson(res, 429, { error: "Rate limited" });
       }
@@ -2281,6 +2608,7 @@ module.exports = async function handler(req, res) {
     }
 
     if (route === "/api/player/face" && method === "POST") {
+      if (!isValidOrigin(req)) return sendJson(res, 403, { error: "Invalid request origin." });
       if (!checkMemRateLimit("face", clientIp, 10, 60000)) {
         return sendJson(res, 429, { error: "Rate limited" });
       }
@@ -2338,8 +2666,9 @@ module.exports = async function handler(req, res) {
       await redisCmd("DEL", `${PREFIX_FACE}${lower}`).catch(() => {});
       await redisCmd("DEL", `${PREFIX_AVATAR}${lower}`).catch(() => {});
       await redisCmd("DEL", `${PREFIX_HIST}${lower}`).catch(() => {});
+      await unindexGoogleAccount(target);
       await revokeUsername(lower, target.accountId || "");
-      await rebuildLeaderboardCache(false).catch(() => {});
+      await rebuildLeaderboardCache(false, true).catch(() => {});
       return sendJson(
         res,
         200,
@@ -2349,6 +2678,10 @@ module.exports = async function handler(req, res) {
     }
 
     if (route === "/api/player/score" && method === "POST") {
+      if (!isValidOrigin(req)) return sendJson(res, 403, { error: "Invalid request origin." });
+      if (!checkMemRateLimit("score", clientIp, 15, 60000)) {
+        return sendJson(res, 429, { error: "Too many score updates. Please wait a moment." });
+      }
       const me = await getCurrentUser(req, false);
       if (!me) return sendJson(res, 401, { error: "Login required" });
       const body = await readBody(req);
@@ -2363,6 +2696,10 @@ module.exports = async function handler(req, res) {
     }
 
     if (route === "/api/player/progress" && method === "POST") {
+      if (!isValidOrigin(req)) return sendJson(res, 403, { error: "Invalid request origin." });
+      if (!checkMemRateLimit("progress", clientIp, 20, 60000)) {
+        return sendJson(res, 429, { error: "Too many saves. Please wait a moment." });
+      }
       const me = await getCurrentUser(req, false);
       if (!me) return sendJson(res, 401, { error: "Login required" });
       const body = await readBody(req);
@@ -2398,6 +2735,10 @@ module.exports = async function handler(req, res) {
     }
 
     if (route === "/api/player/activity" && method === "POST") {
+      if (!isValidOrigin(req)) return sendJson(res, 403, { error: "Invalid request origin." });
+      if (!checkMemRateLimit("activity", clientIp, 30, 60000)) {
+        return sendJson(res, 429, { error: "Too many activity requests." });
+      }
       const me = await getCurrentUser(req, false);
       if (!me) return sendJson(res, 401, { error: "Login required" });
       const body = await readBody(req);
@@ -2434,6 +2775,8 @@ module.exports = async function handler(req, res) {
           const stars = Math.max(1, Math.min(3, Number(body.stars) || 1));
           u.levelsCompleted = (Number(u.levelsCompleted) || 0) + 1;
           u.highestLevel = Math.max(Number(u.highestLevel) || 0, lvl);
+          if (runScore > (Number(u.bestScore) || 0)) u.bestScore = runScore;
+          if (runScore > (Number(u.careerHits) || 0)) u.careerHits = runScore;
           u.levelStars = u.levelStars && typeof u.levelStars === "object" ? u.levelStars : {};
           u.levelStars[String(lvl)] = Math.max(Number(u.levelStars[String(lvl)]) || 0, stars);
           u.totalStars = Object.values(u.levelStars).reduce((s, v) => s + (Number(v) || 0), 0);
@@ -2476,7 +2819,7 @@ module.exports = async function handler(req, res) {
         await saveUser(u);
 
         if (event === "level_complete") {
-          await rebuildLeaderboardCache(true).catch(() => {});
+          await rebuildLeaderboardCache(true, true).catch(() => {});
         }
       }
       return sendJson(res, 200, { ok: true });
@@ -2517,11 +2860,24 @@ module.exports = async function handler(req, res) {
       } else {
         myEntry = { ...myEntry, isMe: true };
       }
-      return sendJson(res, 200, { myEntry }, { "Cache-Control": "private, max-age=20" });
+      let pList = memCache.playerNotifs.data && memCache.playerNotifs.exp > Date.now() ? memCache.playerNotifs.data : null;
+      if (!pList) {
+        const pRaw = safeJsonParse(await redisCmd("GET", KEY_PLAYER_NOTIFS).catch(() => null), []);
+        pList = Array.isArray(pRaw) ? pRaw : [];
+        memCache.playerNotifs = { data: pList, exp: Date.now() + 10000 };
+      }
+      const privateNotifications = pList
+        .filter((n) => n && Array.isArray(n.targets) && n.targets.includes(meLower))
+        .slice(-MAX_ANNOUNCEMENTS)
+        .reverse();
+      return sendJson(res, 200, { myEntry, privateNotifications }, { "Cache-Control": "private, max-age=15" });
     }
 
     if (route.startsWith("/api/leaderboard/player/") && method === "GET") {
-      const rawName = decodeURIComponent(route.slice("/api/leaderboard/player/".length)).trim().toLowerCase();
+      if (!checkMemRateLimit("lb_player", clientIp, 40, 60000)) {
+        return sendJson(res, 429, { error: "Too many profile lookups. Please wait a moment." });
+      }
+      const rawName = safeDecode(route.slice("/api/leaderboard/player/".length)).trim().toLowerCase();
       if (!rawName) return sendJson(res, 400, { error: "Player name required" });
       const target = await getUserByName(rawName);
       if (!target) return sendJson(res, 404, { error: "Player not found" });
@@ -2579,6 +2935,7 @@ module.exports = async function handler(req, res) {
 
     // Player feedback & bug reports
     if (route === "/api/feedback" && method === "POST") {
+      if (!isValidOrigin(req)) return sendJson(res, 403, { error: "Invalid request origin." });
       if (!checkMemRateLimit("fb", clientIp, 6, 60000)) {
         return sendJson(res, 429, { error: "Too many messages. Please wait a minute." });
       }
@@ -2620,7 +2977,7 @@ module.exports = async function handler(req, res) {
     if (route.startsWith("/api/admin/feedbacks/") && method === "DELETE") {
       const admin = await requireAdminAuth(req, res, true);
       if (!admin) return;
-      const fid = decodeURIComponent(route.slice("/api/admin/feedbacks/".length)).trim();
+      const fid = safeDecode(route.slice("/api/admin/feedbacks/".length)).trim();
       let list = safeJsonParse(await redisCmd("GET", KEY_FEEDBACKS), []);
       if (!Array.isArray(list)) list = [];
       const next = list.filter((item) => item && String(item.id) !== fid);
@@ -2630,13 +2987,23 @@ module.exports = async function handler(req, res) {
       return sendJson(res, 200, { ok: true, removed: fid, count: next.length });
     }
 
-    // Admin custom notifications
+    // Admin custom notifications (supports public broadcasts AND private @mention DMs!)
+    const loadMergedAdminNotifs = async () => {
+      const pub = safeJsonParse(await redisCmd("GET", KEY_LB_ANNOUNCEMENTS), []);
+      const priv = safeJsonParse(await redisCmd("GET", KEY_PLAYER_NOTIFS).catch(() => null), []);
+      const pubArr = Array.isArray(pub) ? pub.slice(-MAX_ANNOUNCEMENTS) : [];
+      const privArr = Array.isArray(priv) ? priv.slice(-MAX_PLAYER_NOTIFS) : [];
+      return pubArr
+        .concat(privArr)
+        .filter((x) => x && typeof x === "object")
+        .sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
+    };
+
     if (route === "/api/admin/notifications" && method === "GET") {
       const admin = await requireAdminAuth(req, res, false);
       if (!admin) return;
-      let list = safeJsonParse(await redisCmd("GET", KEY_LB_ANNOUNCEMENTS), []);
-      if (!Array.isArray(list)) list = [];
-      return sendJson(res, 200, { notifications: list.slice(-MAX_ANNOUNCEMENTS).reverse(), max: MAX_ANNOUNCEMENTS });
+      const notifications = await loadMergedAdminNotifs();
+      return sendJson(res, 200, { notifications, max: MAX_ANNOUNCEMENTS });
     }
 
     if (route === "/api/admin/notifications" && method === "POST") {
@@ -2647,6 +3014,48 @@ module.exports = async function handler(req, res) {
       if (!message) return sendJson(res, 400, { error: "Please write an announcement message." });
       if (message.length > 280) return sendJson(res, 400, { error: "Announcement must be 280 characters or less." });
       const nowSec = Math.floor(Date.now() / 1000);
+
+      // Optional private @mention targets (must match real accounts!)
+      const rawTargets = Array.isArray(body.targets) ? body.targets : [];
+      if (rawTargets.length > 0) {
+        const seen = new Set();
+        const validTargets = [];
+        const targetLabels = [];
+        for (const t of rawTargets.slice(0, 20)) {
+          const clean = String(t || "").trim().toLowerCase();
+          if (!clean || seen.has(clean)) continue;
+          const u = await getUserByName(clean);
+          if (u && u.username) {
+            seen.add(clean);
+            validTargets.push(u.username.toLowerCase());
+            targetLabels.push(u.username);
+          }
+        }
+        if (!validTargets.length) {
+          return sendJson(res, 400, { error: "No matching players found for those @mentions." });
+        }
+        const entry = {
+          id: `ann-dm-${nowSec}-${crypto.randomBytes(3).toString("hex")}`,
+          at: nowSec,
+          type: "admin_dm",
+          rank: 0,
+          winner: admin.username,
+          winnerScore: 0,
+          overtaken: null,
+          targets: validTargets,
+          targetLabels,
+          message,
+        };
+        let privList = safeJsonParse(await redisCmd("GET", KEY_PLAYER_NOTIFS).catch(() => null), []);
+        if (!Array.isArray(privList)) privList = [];
+        privList = privList.concat([entry]).slice(-MAX_PLAYER_NOTIFS);
+        await redisCmd("SET", KEY_PLAYER_NOTIFS, JSON.stringify(privList));
+        memCache.playerNotifs = { data: privList, exp: Date.now() + 10000 };
+        await logAdminEvent("notification_dm", `@${targetLabels.join(", @")}: ${message.slice(0, 60)}`, req);
+        const notifications = await loadMergedAdminNotifs();
+        return sendJson(res, 200, { ok: true, notification: entry, notifications, private: true });
+      }
+
       const entry = {
         id: `ann-admin-${nowSec}-${crypto.randomBytes(3).toString("hex")}`,
         at: nowSec,
@@ -2661,23 +3070,34 @@ module.exports = async function handler(req, res) {
       if (!Array.isArray(list)) list = [];
       list = list.concat([entry]).slice(-MAX_ANNOUNCEMENTS);
       await redisCmd("SET", KEY_LB_ANNOUNCEMENTS, JSON.stringify(list));
-      await rebuildLeaderboardCache(false).catch(() => {});
+      await rebuildLeaderboardCache(false, true).catch(() => {});
       await logAdminEvent("notification_send", message.slice(0, 80), req);
-      return sendJson(res, 200, { ok: true, notification: entry, notifications: list.slice().reverse() });
+      const notifications = await loadMergedAdminNotifs();
+      return sendJson(res, 200, { ok: true, notification: entry, notifications, private: false });
     }
 
     if (route.startsWith("/api/admin/notifications/") && method === "DELETE") {
       const admin = await requireAdminAuth(req, res, true);
       if (!admin) return;
-      const nid = decodeURIComponent(route.slice("/api/admin/notifications/".length)).trim();
+      const nid = safeDecode(route.slice("/api/admin/notifications/".length)).trim();
       let list = safeJsonParse(await redisCmd("GET", KEY_LB_ANNOUNCEMENTS), []);
       if (!Array.isArray(list)) list = [];
-      const next = list.filter((it) => it && String(it.id) !== nid);
-      if (next.length === list.length) return sendJson(res, 404, { error: "Notification not found" });
-      await redisCmd("SET", KEY_LB_ANNOUNCEMENTS, JSON.stringify(next));
-      await rebuildLeaderboardCache(false).catch(() => {});
+      const nextPub = list.filter((it) => it && String(it.id) !== nid);
+      let removedPub = nextPub.length !== list.length;
+      if (removedPub) {
+        await redisCmd("SET", KEY_LB_ANNOUNCEMENTS, JSON.stringify(nextPub));
+        await rebuildLeaderboardCache(false, true).catch(() => {});
+      } else {
+        let priv = safeJsonParse(await redisCmd("GET", KEY_PLAYER_NOTIFS).catch(() => null), []);
+        if (!Array.isArray(priv)) priv = [];
+        const nextPriv = priv.filter((it) => it && String(it.id) !== nid);
+        if (nextPriv.length === priv.length) return sendJson(res, 404, { error: "Notification not found" });
+        await redisCmd("SET", KEY_PLAYER_NOTIFS, JSON.stringify(nextPriv));
+        memCache.playerNotifs = { data: nextPriv, exp: Date.now() + 10000 };
+      }
       await logAdminEvent("notification_delete", nid, req);
-      return sendJson(res, 200, { ok: true, removed: nid, notifications: next.slice().reverse() });
+      const notifications = await loadMergedAdminNotifs();
+      return sendJson(res, 200, { ok: true, removed: nid, notifications });
     }
 
     // Admin Users Management
@@ -2737,7 +3157,7 @@ module.exports = async function handler(req, res) {
       const admin = await requireAdminAuth(req, res, true);
       if (!admin) return;
       const inner = route.slice("/api/admin/users/".length, -"/avatar".length);
-      const rawName = decodeURIComponent(inner).trim();
+      const rawName = safeDecode(inner).trim();
       if (!rawName) return sendJson(res, 400, { error: "Username is required" });
       const lower = rawName.toLowerCase();
       const target = await getUserByName(lower);
@@ -2745,7 +3165,7 @@ module.exports = async function handler(req, res) {
       await redisCmd("DEL", `${PREFIX_AVATAR}${lower}`).catch(() => {});
       target.avatar = null;
       await saveUser(target);
-      await rebuildLeaderboardCache(false).catch(() => {});
+      await rebuildLeaderboardCache(false, true).catch(() => {});
       await logAdminEvent("avatar_remove", target.username, req);
       return sendJson(res, 200, { ok: true, removedAvatarFor: target.username });
     }
@@ -2753,7 +3173,7 @@ module.exports = async function handler(req, res) {
     if (route.startsWith("/api/admin/users/") && method === "DELETE") {
       const admin = await requireAdminAuth(req, res, true);
       if (!admin) return;
-      const rawName = decodeURIComponent(route.slice("/api/admin/users/".length)).trim();
+      const rawName = safeDecode(route.slice("/api/admin/users/".length)).trim();
       if (!rawName) return sendJson(res, 400, { error: "Username is required" });
       const lower = rawName.toLowerCase();
       const target = await getUserByName(lower);
@@ -2763,8 +3183,9 @@ module.exports = async function handler(req, res) {
       await redisCmd("DEL", `${PREFIX_FACE}${lower}`).catch(() => {});
       await redisCmd("DEL", `${PREFIX_AVATAR}${lower}`).catch(() => {});
       await redisCmd("DEL", `${PREFIX_HIST}${lower}`).catch(() => {});
+      await unindexGoogleAccount(target);
       await revokeUsername(lower, target.accountId || "");
-      await rebuildLeaderboardCache(false).catch(() => {});
+      await rebuildLeaderboardCache(false, true).catch(() => {});
       await logAdminEvent("user_delete", target.username, req);
       return sendJson(res, 200, { ok: true, removed: target.username });
     }
@@ -2833,6 +3254,8 @@ module.exports = async function handler(req, res) {
       if (incSet.has("notifications")) {
         const list = safeJsonParse(await redisCmd("GET", KEY_LB_ANNOUNCEMENTS).catch(() => null), []);
         out.notifications = Array.isArray(list) ? list : [];
+        const plist = safeJsonParse(await redisCmd("GET", KEY_PLAYER_NOTIFS).catch(() => null), []);
+        out.privateNotifications = Array.isArray(plist) ? plist : [];
       }
       if (incSet.has("audit")) {
         const list = safeJsonParse(await redisCmd("GET", KEY_ADMIN_AUDIT).catch(() => null), []);
@@ -2930,9 +3353,11 @@ module.exports = async function handler(req, res) {
             cur.attemptHistory = hist.attemptHistory;
             cur.levelStats = hist.levelStats;
             await saveUser(cur);
+            if (cur.googleSub || cur.googleEmail) await indexGoogleAccount(cur);
           } else {
             if (!inc.accountId) inc.accountId = crypto.randomBytes(8).toString("hex");
             await saveUser(inc);
+            if (inc.googleSub || inc.googleEmail) await indexGoogleAccount(inc);
           }
           summary.mergedUsers += 1;
         }
@@ -2963,8 +3388,18 @@ module.exports = async function handler(req, res) {
         if (Array.isArray(body.config.disabledDefaultAudio)) {
           cfg.disabledDefaultAudio = body.config.disabledDefaultAudio.map((s) => String(s || "").slice(0, 120)).slice(0, 100);
         }
-        if (Array.isArray(body.config.audioRegions)) {
-          cfg.audioRegions = body.config.audioRegions.slice(0, 60);
+        if (Array.isArray(body.config.audioStates)) {
+          cfg.audioStates = Array.from(
+            new Set(body.config.audioStates.map(normalizeRegionCode).filter((x) => x && x !== "default"))
+          ).slice(0, 60);
+        }
+        if (body.config.audioStateLabels && typeof body.config.audioStateLabels === "object") {
+          const cleanLabels = {};
+          for (const [k, v] of Object.entries(body.config.audioStateLabels).slice(0, 60)) {
+            const nk = normalizeRegionCode(k);
+            if (nk && nk !== "default") cleanLabels[nk] = String(v || nk).trim().slice(0, 48);
+          }
+          cfg.audioStateLabels = cleanLabels;
         }
         await saveConfig(cfg);
         summary.configUpdated = true;
@@ -2991,14 +3426,26 @@ module.exports = async function handler(req, res) {
         const allowedPages = ["home", "howToPlay", "privacy", "terms", "leaderboard", "login", "notFound", "maintenance", "ageGate", "branding"];
         const existing = safeJsonParse(await redisCmd("GET", KEY_SITE_CONTENT).catch(() => null), null) || {};
         const merged = existing.content && typeof existing.content === "object" ? { ...existing.content } : {};
+        const safeImportUrl = (v) => {
+          const s = String(v || "").trim();
+          return /^https?:\/\//i.test(s) ? s.slice(0, 300) : "";
+        };
         for (const pk of allowedPages) {
           if (incC[pk] && typeof incC[pk] === "object") {
-            merged[pk] = incC[pk];
+            const copy = { ...incC[pk] };
+            if ("leaveUrl" in copy) copy.leaveUrl = safeImportUrl(copy.leaveUrl);
+            if ("instagramUrl" in copy) copy.instagramUrl = safeImportUrl(copy.instagramUrl);
+            for (const [k, val] of Object.entries(copy)) {
+              if (typeof val === "string" && val.length > 6000) copy[k] = val.slice(0, 6000);
+            }
+            merged[pk] = copy;
             summary.siteContentUpdated = true;
           }
         }
         if (summary.siteContentUpdated) {
-          await redisCmd("SET", KEY_SITE_CONTENT, JSON.stringify({ content: merged, updatedAt: Math.floor(Date.now() / 1000) }));
+          const savedPayload = { content: merged, updatedAt: Math.floor(Date.now() / 1000) };
+          await redisCmd("SET", KEY_SITE_CONTENT, JSON.stringify(savedPayload));
+          memCache.siteContent = { data: savedPayload, exp: Date.now() + 30000 };
         }
       }
 
@@ -3017,7 +3464,9 @@ module.exports = async function handler(req, res) {
         }
         if (summary.importedMedia > 0) {
           allContent.branding = branding;
-          await redisCmd("SET", KEY_SITE_CONTENT, JSON.stringify({ content: allContent, updatedAt: Math.floor(ver / 1000) }));
+          const savedPayload = { content: allContent, updatedAt: Math.floor(ver / 1000) };
+          await redisCmd("SET", KEY_SITE_CONTENT, JSON.stringify(savedPayload));
+          memCache.siteContent = { data: savedPayload, exp: Date.now() + 30000 };
         }
       }
 
@@ -3064,6 +3513,29 @@ module.exports = async function handler(req, res) {
         }
         cur.sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
         await redisCmd("SET", KEY_LB_ANNOUNCEMENTS, JSON.stringify(cur.slice(-MAX_ANNOUNCEMENTS)));
+        if (Array.isArray(body.privateNotifications)) {
+          let pCur = safeJsonParse(await redisCmd("GET", KEY_PLAYER_NOTIFS).catch(() => null), []);
+          if (!Array.isArray(pCur)) pCur = [];
+          const pSeen = new Set(pCur.filter((x) => x && x.id).map((x) => String(x.id)));
+          for (const pn of body.privateNotifications) {
+            if (!pn || !pn.message || !Array.isArray(pn.targets) || !pn.targets.length) continue;
+            const pid = String(pn.id || `ann-dm-${Number(pn.at) || Date.now()}-${crypto.randomBytes(3).toString("hex")}`).slice(0, 64);
+            if (pSeen.has(pid)) continue;
+            pSeen.add(pid);
+            pCur.push({
+              id: pid,
+              type: "admin_dm",
+              message: String(pn.message).slice(0, 500),
+              targets: pn.targets.map((t) => String(t || "").trim().toLowerCase()).filter(Boolean).slice(0, 20),
+              targetLabels: Array.isArray(pn.targetLabels) ? pn.targetLabels.map((t) => String(t || "").slice(0, 48)).slice(0, 20) : [],
+              at: Number(pn.at) || Math.floor(Date.now() / 1000),
+            });
+          }
+          pCur.sort((a, b) => (Number(a.at) || 0) - (Number(b.at) || 0));
+          const pFinal = pCur.slice(-MAX_PLAYER_NOTIFS);
+          await redisCmd("SET", KEY_PLAYER_NOTIFS, JSON.stringify(pFinal));
+          memCache.playerNotifs = { data: pFinal, exp: Date.now() + 10000 };
+        }
         lbDirty = true;
       }
 
@@ -3090,7 +3562,7 @@ module.exports = async function handler(req, res) {
         await redisCmd("SET", KEY_ADMIN_AUDIT, JSON.stringify(cur.slice(-MAX_AUDIT)));
       }
 
-      if (lbDirty) await rebuildLeaderboardCache(false).catch(() => {});
+      if (lbDirty) await rebuildLeaderboardCache(false, true).catch(() => {});
       await logAdminEvent("backup_import", `u:${summary.mergedUsers} a:${summary.importedAudio} m:${summary.importedMedia} f:${summary.importedFeedbacks} n:${summary.importedNotifications}`, req);
       return sendJson(res, 200, { ok: true, ...summary });
     }

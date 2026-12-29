@@ -1,12 +1,10 @@
 server.py
 __pycache__
 *.pyc
-data/users.json
-data/sessions.json
-data/admin_*.json
-data/feedbacks.json
-data/announcements.json
-data/*.tmp
+*.log
+.env
+.env.*
+data/
 scripts/
 audio/README.txt
 .git

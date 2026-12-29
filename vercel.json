@@ -24,7 +24,7 @@
       ]
     },
     {
-      "source": "/api/(.*)",
+      "source": "/api/(admin|auth|player|feedback|face)(.*)",
       "headers": [
         { "key": "Cache-Control", "value": "no-store, max-age=0" }
       ]

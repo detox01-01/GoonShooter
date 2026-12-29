@@ -16,19 +16,19 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Goon Shooter" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="icon" type="image/svg+xml" href="/icons/logo.svg" />
+  <link rel="icon" type="image/png" href="/icons/logo.png" />
   <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=9" />
+  <link rel="stylesheet" href="styles.css?v=14" />
 </head>
 <body>
   <div class="app-shell">
     <!-- Minimal Single-Row Cozy Nighttime Header -->
     <header class="hud" aria-label="Goon Shooter controls and score">
       <div class="hud-brand">
-        <img src="icons/logo.svg" alt="" class="brand-logo" width="28" height="28" />
+        <img src="icons/logo.png" alt="" class="brand-logo" width="28" height="28" />
         <div class="brand-stack">
           <span id="brandTitle" class="brand-title">Goon Shooter</span>
           <a
@@ -540,14 +540,24 @@
           <form id="playerLoginForm" class="login-view" novalidate>
             <label class="field">
               <span>Nickname <strong class="req">*</strong></span>
-              <input
-                id="playerNicknameInput"
-                type="text"
-                maxlength="32"
-                autocomplete="username"
-                placeholder="Any fun nickname works..."
-                required
-              />
+              <div class="nick-input-wrap">
+                <input
+                  id="playerNicknameInput"
+                  type="text"
+                  maxlength="32"
+                  autocomplete="username"
+                  spellcheck="false"
+                  autocapitalize="none"
+                  autocorrect="off"
+                  placeholder="3–10 chars (e.g. 3AM_Shot)"
+                  required
+                />
+                <div class="nick-tools">
+                  <span id="playNickCounter" class="nick-counter" aria-live="off">0/10</span>
+                  <button type="button" id="playNickShuffle" class="nick-dice-btn" title="Roll a random available username" aria-label="Roll random username">🎲</button>
+                </div>
+              </div>
+              <small id="playNickStatus" class="nick-status" aria-live="polite"></small>
             </label>
             <label class="field">
               <span>Password <span class="opt-tag">(optional)</span></span>
@@ -570,8 +580,15 @@
             </div>
             <form id="playGCreateForm" class="login-view" novalidate>
               <label class="field">
-                <span>Pick Your Nickname <strong class="req">*</strong></span>
-                <input id="playGNewNick" type="text" maxlength="32" placeholder="Choose a unique nickname..." required />
+                <span>Pick Your Username <strong class="req">*</strong></span>
+                <div class="nick-input-wrap">
+                  <input id="playGNewNick" type="text" maxlength="10" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="e.g. 3AM_Shot" required />
+                  <div class="nick-tools">
+                    <span id="playGNewNickCounter" class="nick-counter" aria-live="off">0/10</span>
+                    <button type="button" id="playGNewNickShuffle" class="nick-dice-btn" title="Roll a random available username" aria-label="Roll random username">🎲</button>
+                  </div>
+                </div>
+                <small id="playGNewNickStatus" class="nick-status" aria-live="polite">3–10 chars: letters, numbers, and _</small>
               </label>
               <p id="playGCreateErr" class="form-error" aria-live="polite"></p>
               <button type="submit" class="ink-btn primary big full-w">Create Account &amp; Play</button>
@@ -895,26 +912,30 @@
             <!-- Tab: Admin-Only Custom Notifications / Announcements -->
             <section id="tabNotify" class="tab-pane" hidden>
               <p class="admin-desc small">
-                Send a custom announcement to <strong>all players' notifications</strong> (live toast + Alerts list). Keeps the latest 7 notifications automatically.
+                Send to <strong>everyone</strong>, or type <strong>@playername</strong> (like WhatsApp/Instagram) to send a <strong>private alert</strong> only to that player!
               </p>
               <form id="adminNotifyForm" class="feedback-form" novalidate>
-                <label class="field">
-                  <span>Announcement Message</span>
-                  <textarea
-                    id="adminNotifyInput"
-                    class="fb-textarea"
-                    rows="3"
-                    maxlength="280"
-                    placeholder="e.g. Tournament tonight at 9 PM! Beat the Top 3 for glory..."
-                    required
-                  ></textarea>
-                  <small id="adminNotifyCount" class="fb-char-count">0 / 280</small>
-                </label>
+                <div class="mention-field-wrap">
+                  <label class="field">
+                    <span>Announcement / Private Message</span>
+                    <textarea
+                      id="adminNotifyInput"
+                      class="fb-textarea"
+                      rows="3"
+                      maxlength="280"
+                      placeholder="Type @ to pick a player, or write for everyone..."
+                      required
+                    ></textarea>
+                    <small id="adminNotifyCount" class="fb-char-count">0 / 280</small>
+                  </label>
+                  <div id="adminMentionMenu" class="mention-menu" role="listbox" aria-label="Mention a player" hidden></div>
+                </div>
+                <div id="adminNotifyTargetBar" class="notify-target-bar">📢 Sending to: Everyone (all players)</div>
                 <button id="adminNotifySendBtn" type="submit" class="ink-btn primary full-w">📢 Send Notification to All Players</button>
               </form>
               <hr class="soft-hr" />
               <div class="inline-row">
-                <p class="admin-desc small flex-1" style="margin:0;">Active notifications (max 7):</p>
+                <p class="admin-desc small flex-1" style="margin:0;">Active notifications (public max 7 + private @DMs):</p>
                 <button id="adminNotifyRefreshBtn" type="button" class="ink-btn">↻ Refresh</button>
               </div>
               <div id="adminNotifyList" class="users-list"></div>
@@ -926,7 +947,7 @@
                 Admin testing tools — admin is hidden from the leaderboard, so testing won't affect player rankings.
               </p>
               <div class="inline-row">
-                <input id="cheatCodeInput" type="text" class="users-search" placeholder="Code: LVL 5, BOSS, CUT, WIN, AMMO, GOD, COOL, SLOW, THEME 3" />
+                <input id="cheatCodeInput" type="text" class="users-search" placeholder="Code: LVL 5, BOSS, CUT, WIN, AMMO, GOD, POWERS, SLOW, THEME 3" />
                 <button id="cheatRunBtn" type="button" class="ink-btn primary">Run</button>
               </div>
               <div class="cheat-jump-row">
@@ -1049,11 +1070,12 @@
     </main>
   </div>
 
-  <script src="/site-content-loader.js?v=8"></script>
-  <script src="api-client.js?v=3"></script>
-  <script src="audio.js?v=2"></script>
+  <script src="/site-content-loader.js?v=10"></script>
+  <script src="api-client.js?v=6"></script>
+  <script src="username-helper.js?v=1"></script>
+  <script src="audio.js?v=3"></script>
   <script src="game-levels.js?v=2"></script>
-  <script src="game.js?v=10"></script>
+  <script src="game.js?v=15"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {

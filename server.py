@@ -24,7 +24,7 @@ import time
 from http import cookies
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -78,6 +78,99 @@ ALLOWED_IMAGE_DATA_PREFIXES = (
     "data:image/webp;base64,",
 )
 RESERVED_USERNAMES = {"admin", "__proto__", "constructor", "prototype", "tostring", "valueof"}
+
+# Instagram-style username rules for NEW accounts (3-10 chars, A-Z a-z 0-9 _, no leading/trailing _, no __)
+NEW_USERNAME_RE = re.compile(r"^(?!_)(?!.*_$)(?!.*__)[A-Za-z0-9_]{3,10}$")
+SUGGEST_WORD1 = ("3AM", "Dark", "Fast", "Wild", "Late", "Pro", "Hot", "Mad", "Raw", "Top", "Sly", "Bad", "Ice", "Big", "Low")
+SUGGEST_WORD2 = ("Aim", "Shot", "Zap", "Clap", "Swat", "Hand", "King", "Buzz", "Ace", "Goon", "Hero", "Sniper", "Ninja", "Boss", "Snap")
+SUGGEST_SHORT1 = ("3AM", "Pro", "Hot", "Mad", "Raw", "Top", "Sly", "Bad", "Ice", "Big", "Low")
+SUGGEST_SHORT2 = ("Aim", "Zap", "Ace", "Shot", "Clap", "Buzz", "Swat")
+SUGGEST_FALLBACK = ("Sniper", "Tissue", "Buzz", "Coil", "Flash", "Swat", "Ninja", "Clap", "Shadow", "Killer")
+
+
+def validate_new_username(raw_name: str) -> tuple[bool, str]:
+    name = str(raw_name or "").strip()
+    if not name:
+        return False, "Username is required."
+    if any(ch.isspace() for ch in name):
+        return False, "No spaces allowed in username."
+    if len(name) < 3:
+        return False, "Username must be at least 3 characters."
+    if len(name) > 10:
+        return False, "Username must be 10 characters or less."
+    if not re.match(r"^[A-Za-z0-9_]+$", name):
+        return False, "Only letters, numbers, and _ are allowed."
+    if name.startswith("_") or name.endswith("_"):
+        return False, "Username cannot start or end with _."
+    if "__" in name:
+        return False, "No double underscores (__) allowed."
+    if not NEW_USERNAME_RE.match(name):
+        return False, "Use 3–10 characters: letters, numbers, and _."
+    return True, name
+
+
+def _rand_digits(n: int) -> str:
+    return "".join(str(secrets.randbelow(10)) for _ in range(n))
+
+
+def _build_primary_candidate() -> str:
+    for _ in range(20):
+        cand = f"{secrets.choice(SUGGEST_WORD1)}_{secrets.choice(SUGGEST_WORD2)}"
+        if len(cand) <= 10 and NEW_USERNAME_RE.match(cand):
+            return cand
+    return "3AM_Shot"
+
+
+def _build_fallback_a_candidate() -> str:
+    for _ in range(20):
+        w1 = secrets.choice(SUGGEST_SHORT1)
+        w2 = secrets.choice(SUGGEST_SHORT2)
+        if len(w1) + len(w2) <= 7:
+            cand = f"{w1}_{w2}{_rand_digits(2)}"
+            if len(cand) <= 10 and NEW_USERNAME_RE.match(cand):
+                return cand
+    return f"3AM_Aim{_rand_digits(2)}"
+
+
+def _build_fallback_b_candidate() -> str:
+    for _ in range(20):
+        w = secrets.choice(SUGGEST_FALLBACK)
+        max_digits = min(3, 10 - len(w) - 1)
+        if max_digits >= 2:
+            d_len = 3 if (max_digits >= 3 and secrets.randbelow(2) == 1) else 2
+            cand = f"{w}_{_rand_digits(d_len)}"
+            if len(cand) <= 10 and NEW_USERNAME_RE.match(cand):
+                return cand
+    return f"Buzz_{_rand_digits(3)}"
+
+
+def generate_available_username(taken_lower: set[str]) -> str:
+    seen: set[str] = set()
+    for _ in range(5):
+        cand = _build_primary_candidate()
+        cl = cand.casefold()
+        if cl in seen:
+            continue
+        seen.add(cl)
+        if cl not in taken_lower and cl not in RESERVED_USERNAMES:
+            return cand
+    for _ in range(5):
+        cand = _build_fallback_a_candidate()
+        cl = cand.casefold()
+        if cl in seen:
+            continue
+        seen.add(cl)
+        if cl not in taken_lower and cl not in RESERVED_USERNAMES:
+            return cand
+    for _ in range(8):
+        cand = _build_fallback_b_candidate()
+        cl = cand.casefold()
+        if cl in seen:
+            continue
+        seen.add(cl)
+        if cl not in taken_lower and cl not in RESERVED_USERNAMES:
+            return cand
+    return f"{secrets.choice(('Zap', 'Aim', 'Raw', 'Ace'))}_{_rand_digits(5)}"[:10]
 
 
 def is_safe_image_data_url(url: str) -> bool:
@@ -515,17 +608,14 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             return True
         if norm.lower().endswith(".py") or norm.startswith("scripts/"):
             return True
-        if norm in (
-            "data/users.json",
-            "data/sessions.json",
-            "data/feedbacks.json",
-            "data/announcements.json",
-            "data/admin_2fa.json",
-            "data/admin_audit.json",
-            "data/site_content.json",
-            "data",
-            "data/",
-        ):
+        if norm == "data" or norm.startswith("data/"):
+            # Regional state audio clips are intentionally playable by clients; keep all other data/* strictly blocked!
+            if (
+                norm.startswith("data/audio_states/")
+                and ".." not in norm
+                and Path(norm).suffix.lower() in ALLOWED_AUDIO_EXTS
+            ):
+                return False
             return True
         return False
 
@@ -628,12 +718,48 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             admin_sess = self._get_admin_session()
             return self._send_json(200, {"user": user, "adminAuthenticated": bool(admin_sess)})
 
+        if path == "/api/auth/suggest-username":
+            with LOCK:
+                users_data = read_json(USERS_PATH, {"users": []})
+                taken = {str(u.get("username", "")).casefold() for u in users_data.get("users", [])}
+                taken |= RESERVED_USERNAMES
+                suggestion = generate_available_username(taken)
+            return self._send_json(200, {"username": suggestion})
+
+        if path == "/api/auth/check-username":
+            qs = parse_qs(urlparse(self.path).query)
+            raw_u = str((qs.get("u") or [""])[0]).strip()
+            ok, msg_or_name = validate_new_username(raw_u)
+            if not ok:
+                return self._send_json(200, {"valid": False, "available": False, "reason": msg_or_name})
+            ul = msg_or_name.casefold()
+            if ul in RESERVED_USERNAMES:
+                return self._send_json(200, {"valid": True, "available": False, "reason": "That username is already taken."})
+            with LOCK:
+                users_data = read_json(USERS_PATH, {"users": []})
+                taken = any(str(u.get("username", "")).casefold() == ul for u in users_data.get("users", []))
+            return self._send_json(
+                200,
+                {
+                    "valid": True,
+                    "available": not taken,
+                    "reason": "Already taken — try tapping 🎲" if taken else "Available!",
+                },
+            )
+
         if path == "/api/leaderboard":
             return self._handle_leaderboard()
 
         if path == "/api/leaderboard/me":
             me = self._get_current_user()
-            return self._send_json(200, {"myEntry": None if not me else {"username": me["username"], "isMe": True}})
+            if not me:
+                return self._send_json(200, {"myEntry": None, "privateNotifications": []})
+            me_lower = me["username"].casefold()
+            with LOCK:
+                priv_data = read_json(DATA_DIR / "player_notifs.json", {"notifications": []})
+                plist = priv_data.get("notifications") if isinstance(priv_data.get("notifications"), list) else []
+            mine = [n for n in plist if isinstance(n, dict) and me_lower in [str(t).casefold() for t in (n.get("targets") or [])]]
+            return self._send_json(200, {"myEntry": {"username": me["username"], "isMe": True}, "privateNotifications": list(reversed(mine[-MAX_ANNOUNCEMENTS:]))})
 
         if path.startswith("/api/leaderboard/player/"):
             target_username = path[len("/api/leaderboard/player/"):]
@@ -885,6 +1011,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                     "audioHint": cap(pd.get("audioHint"), 180),
                     "confirmText": cap(pd.get("confirmText"), 50),
                     "leaveText": cap(pd.get("leaveText"), 50),
+                    "leaveUrl": safe_url(pd.get("leaveUrl")),
                 }
             elif page_key == "branding":
                 def clamp_f(val, lo, hi, fb):
@@ -1204,17 +1331,30 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 matched = target
                 write_json_atomic(USERS_PATH, users_data)
             elif mode == "create":
-                chosen = str(body.get("nickname", "")).strip()[:32]
-                if not chosen:
-                    return self._send_json(400, {"error": "Please choose a nickname to play!"})
+                chosen_raw = str(body.get("nickname", "")).strip()
+                ok_u, res_u = validate_new_username(chosen_raw)
+                if not ok_u:
+                    taken = {str(u.get("username", "")).casefold() for u in users} | RESERVED_USERNAMES
+                    return self._send_json(
+                        400,
+                        {"error": res_u, "code": "INVALID_USERNAME", "suggestedUsername": generate_available_username(taken)},
+                    )
+                chosen = res_u
                 if chosen.casefold() in RESERVED_USERNAMES:
-                    return self._send_json(403, {"error": "That nickname is not available. Please pick another!"})
+                    taken = {str(u.get("username", "")).casefold() for u in users} | RESERVED_USERNAMES
+                    return self._send_json(
+                        403,
+                        {"error": "That username is not available. Please pick another!", "suggestedUsername": generate_available_username(taken)},
+                    )
                 if any(u.get("username", "").casefold() == chosen.casefold() for u in users):
+                    taken = {str(u.get("username", "")).casefold() for u in users} | RESERVED_USERNAMES
+                    fresh = generate_available_username(taken)
                     return self._send_json(
                         409,
                         {
-                            "error": f'The nickname "{chosen}" already exists! If it\'s yours, switch to "Have a Nickname?" to link {g_email or "your Google account"} and keep all your progress.',
+                            "error": f'The username "{chosen}" already exists! If it\'s yours, switch to "Have a Nickname?" to link {g_email or "your Google account"} — or try "{fresh}".',
                             "code": "NICK_TAKEN",
+                            "suggestedUsername": fresh,
                         },
                     )
                 salt_hex, hash_hex = hash_password(secrets.token_hex(24))
@@ -1247,17 +1387,20 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                     and u.get("username", "").casefold() == raw_suggest.casefold()
                     for u in users
                 )
+                taken = {str(u.get("username", "")).casefold() for u in users} | RESERVED_USERNAMES
+                fresh_suggest = generate_available_username(taken)
                 return self._send_json(
                     200,
                     {
                         "needsSetup": True,
-                        "suggestedName": raw_suggest,
+                        "suggestedName": raw_suggest if exact_match else fresh_suggest,
+                        "suggestedUsername": fresh_suggest,
                         "googleEmail": g_email,
                         "suggestLink": exact_match,
                         "message": (
                             f'No account is linked to {g_email or "this Google account"} yet — and a player named "{raw_suggest}" already exists! If that\'s you, switch to "Have a Nickname?" to link your progress.'
                             if exact_match
-                            else f'No Goon Shooter account is linked to {g_email or "this Google account"} yet. Pick a nickname to start fresh, or choose "Have a Nickname?" to link an existing account.'
+                            else f'No Goon Shooter account is linked to {g_email or "this Google account"} yet. Pick a username to start fresh, or choose "Have a Nickname?" to link an existing account.'
                         ),
                     },
                 )
@@ -1376,9 +1519,16 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             if matched is None:
                 if require_admin:
                     return self._send_json(401, {"error": "Invalid admin credentials."})
+                ok_u, res_u = validate_new_username(username)
+                if not ok_u:
+                    taken = {str(u.get("username", "")).casefold() for u in users} | RESERVED_USERNAMES
+                    return self._send_json(
+                        400,
+                        {"error": res_u, "code": "INVALID_USERNAME", "suggestedUsername": generate_available_username(taken)},
+                    )
                 salt_hex, hash_hex = hash_password(password)
                 matched = {
-                    "username": username,
+                    "username": res_u,
                     "accountId": secrets.token_hex(8),
                     "role": "player",
                     "salt": salt_hex,
@@ -1594,6 +1744,10 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
 
                         u["levelsCompleted"] = int(u.get("levelsCompleted", 0)) + 1
                         u["highestLevel"] = max(int(u.get("highestLevel", 0)), lvl)
+                        if run_score > int(u.get("bestScore", 0) or 0):
+                            u["bestScore"] = run_score
+                        if run_score > int(u.get("careerHits", 0) or 0):
+                            u["careerHits"] = run_score
                         # Track best stars per level so replaying a level upgrades rather than farms infinitely
                         stars_map = u.get("levelStars")
                         if not isinstance(stars_map, dict):
@@ -2018,15 +2172,22 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             write_json_atomic(FEEDBACKS_PATH, {"feedbacks": next_items})
         return self._send_json(200, {"ok": True, "removed": fid, "count": len(next_items)})
 
-    def _handle_admin_list_notifications(self):
-        if not self._require_admin():
-            return
+    def _load_merged_admin_notifs(self):
         ann_path = DATA_DIR / "announcements.json"
+        priv_path = DATA_DIR / "player_notifs.json"
         with LOCK:
             state = read_json(ann_path, {"prevTop3": None, "announcements": []})
             anns = state.get("announcements") if isinstance(state.get("announcements"), list) else []
-            capped = anns[-MAX_ANNOUNCEMENTS:]
-        return self._send_json(200, {"notifications": list(reversed(capped)), "max": MAX_ANNOUNCEMENTS})
+            priv_state = read_json(priv_path, {"notifications": []})
+            p_list = priv_state.get("notifications") if isinstance(priv_state.get("notifications"), list) else []
+        merged = [x for x in (anns[-MAX_ANNOUNCEMENTS:] + p_list[-50:]) if isinstance(x, dict)]
+        merged.sort(key=lambda x: int(x.get("at", 0) or 0), reverse=True)
+        return merged
+
+    def _handle_admin_list_notifications(self):
+        if not self._require_admin():
+            return
+        return self._send_json(200, {"notifications": self._load_merged_admin_notifs(), "max": MAX_ANNOUNCEMENTS})
 
     def _handle_admin_send_notification(self):
         user = self._require_admin()
@@ -2042,6 +2203,42 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         if len(message) > 280:
             return self._send_json(400, {"error": "Announcement must be 280 characters or less."})
         now_ts = int(time.time())
+        raw_targets = body.get("targets") if isinstance(body.get("targets"), list) else []
+        if raw_targets:
+            with LOCK:
+                users_data = read_json(USERS_PATH, {"users": []})
+                by_key = {str(u.get("username", "")).strip().casefold(): u.get("username", "") for u in users_data.get("users", []) if u.get("username")}
+                seen = set()
+                valid_targets = []
+                target_labels = []
+                for t in raw_targets[:20]:
+                    ck = str(t or "").strip().casefold()
+                    if not ck or ck in seen or ck not in by_key:
+                        continue
+                    seen.add(ck)
+                    valid_targets.append(ck)
+                    target_labels.append(by_key[ck])
+                if not valid_targets:
+                    return self._send_json(400, {"error": "No matching players found for those @mentions."})
+                entry = {
+                    "id": f"ann-dm-{now_ts}-{secrets.token_hex(3)}",
+                    "at": now_ts,
+                    "type": "admin_dm",
+                    "rank": 0,
+                    "winner": user["username"],
+                    "winnerScore": 0,
+                    "overtaken": None,
+                    "targets": valid_targets,
+                    "targetLabels": target_labels,
+                    "message": message,
+                }
+                priv_path = DATA_DIR / "player_notifs.json"
+                priv_state = read_json(priv_path, {"notifications": []})
+                p_list = priv_state.get("notifications") if isinstance(priv_state.get("notifications"), list) else []
+                p_list.append(entry)
+                write_json_atomic(priv_path, {"notifications": p_list[-50:]})
+            return self._send_json(200, {"ok": True, "notification": entry, "notifications": self._load_merged_admin_notifs(), "private": True})
+
         entry = {
             "id": f"ann-admin-{now_ts}-{secrets.token_hex(3)}",
             "at": now_ts,
@@ -2060,7 +2257,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             anns.append(entry)
             capped = anns[-MAX_ANNOUNCEMENTS:]
             write_json_atomic(ann_path, {"prevTop3": prev_top3, "announcements": capped})
-        return self._send_json(200, {"ok": True, "notification": entry, "notifications": list(reversed(capped))})
+        return self._send_json(200, {"ok": True, "notification": entry, "notifications": self._load_merged_admin_notifs(), "private": False})
 
     def _handle_admin_delete_notification(self, raw_id: str):
         if not self._require_admin():
@@ -2069,15 +2266,26 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         if not nid:
             return self._send_json(400, {"error": "Notification id required"})
         ann_path = DATA_DIR / "announcements.json"
+        priv_path = DATA_DIR / "player_notifs.json"
+        removed = False
         with LOCK:
             state = read_json(ann_path, {"prevTop3": None, "announcements": []})
             prev_top3 = state.get("prevTop3")
             anns = state.get("announcements") if isinstance(state.get("announcements"), list) else []
             next_anns = [it for it in anns if isinstance(it, dict) and str(it.get("id", "")) != nid]
-            if len(next_anns) == len(anns):
-                return self._send_json(404, {"error": "Notification not found"})
-            write_json_atomic(ann_path, {"prevTop3": prev_top3, "announcements": next_anns})
-        return self._send_json(200, {"ok": True, "removed": nid, "notifications": list(reversed(next_anns))})
+            if len(next_anns) != len(anns):
+                write_json_atomic(ann_path, {"prevTop3": prev_top3, "announcements": next_anns})
+                removed = True
+            else:
+                priv_state = read_json(priv_path, {"notifications": []})
+                p_list = priv_state.get("notifications") if isinstance(priv_state.get("notifications"), list) else []
+                next_p = [it for it in p_list if isinstance(it, dict) and str(it.get("id", "")) != nid]
+                if len(next_p) != len(p_list):
+                    write_json_atomic(priv_path, {"notifications": next_p})
+                    removed = True
+        if not removed:
+            return self._send_json(404, {"error": "Notification not found"})
+        return self._send_json(200, {"ok": True, "removed": nid, "notifications": self._load_merged_admin_notifs()})
 
     def _handle_admin_export(self):
         if not self._require_admin():
@@ -2136,6 +2344,8 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             if "notifications" in inc_set:
                 ann = read_json(DATA_DIR / "announcements.json", {"announcements": []})
                 out["notifications"] = ann.get("announcements", []) if isinstance(ann, dict) else []
+                p_ann = read_json(DATA_DIR / "player_notifs.json", {"notifications": []})
+                out["privateNotifications"] = p_ann.get("notifications", []) if isinstance(p_ann, dict) else []
             if "audit" in inc_set:
                 aud = read_json(ADMIN_AUDIT_PATH, {"entries": []})
                 out["audit"] = aud.get("entries", []) if isinstance(aud, dict) else []
@@ -2243,9 +2453,26 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 cfg = read_json(CONFIG_PATH, dict(DEFAULT_CONFIG))
                 inc = body["config"]
                 if isinstance(inc.get("levels"), list) and inc["levels"]:
-                    cfg["levels"] = inc["levels"]
+                    cfg["levels"] = [
+                        {
+                            "level": max(1, int((it or {}).get("level", i + 1) or i + 1)),
+                            "target": max(1, min(100, int((it or {}).get("target", 5) or 5))),
+                        }
+                        for i, it in enumerate(inc["levels"][:50])
+                        if isinstance(it, dict)
+                    ]
                 if "defaultTargetIncrement" in inc:
                     cfg["defaultTargetIncrement"] = max(1, min(25, int(inc["defaultTargetIncrement"])))
+                if isinstance(inc.get("disabledDefaultAudio"), list):
+                    cfg["disabledDefaultAudio"] = [str(s or "")[:120] for s in inc["disabledDefaultAudio"][:100]]
+                if isinstance(inc.get("audioStates"), list):
+                    cfg["audioStates"] = sorted({normalize_region_code(s) for s in inc["audioStates"][:60] if normalize_region_code(s) != "default"})
+                if isinstance(inc.get("audioStateLabels"), dict):
+                    cfg["audioStateLabels"] = {
+                        normalize_region_code(k): str(v or k).strip()[:48]
+                        for k, v in list(inc["audioStateLabels"].items())[:60]
+                        if normalize_region_code(k) != "default"
+                    }
                 if "faceScale" in inc:
                     try:
                         cfg["faceScale"] = max(0.5, min(2.0, float(inc["faceScale"])))
@@ -2280,9 +2507,20 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 allowed_pages = ("home", "howToPlay", "privacy", "terms", "leaderboard", "login", "notFound", "maintenance", "ageGate", "branding")
                 saved = read_json(SITE_CONTENT_PATH, {})
                 merged = dict(saved.get("content")) if isinstance(saved.get("content"), dict) else {}
+                def _safe_imp_url(val):
+                    s = str(val or "").strip()
+                    return s[:300] if s.lower().startswith(("http://", "https://")) else ""
                 for pk in allowed_pages:
                     if isinstance(inc_c.get(pk), dict):
-                        merged[pk] = inc_c[pk]
+                        copy = dict(inc_c[pk])
+                        if "leaveUrl" in copy:
+                            copy["leaveUrl"] = _safe_imp_url(copy["leaveUrl"])
+                        if "instagramUrl" in copy:
+                            copy["instagramUrl"] = _safe_imp_url(copy["instagramUrl"])
+                        for k, v in list(copy.items()):
+                            if isinstance(v, str) and len(v) > 6000:
+                                copy[k] = v[:6000]
+                        merged[pk] = copy
                         summary["siteContentUpdated"] = True
                 if summary["siteContentUpdated"]:
                     write_json_atomic(SITE_CONTENT_PATH, {"content": merged, "updatedAt": int(time.time())})
@@ -2341,6 +2579,28 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                     summary["importedNotifications"] += 1
                 cur.sort(key=lambda x: int(x.get("at", 0) or 0))
                 write_json_atomic(ann_path, {"announcements": cur[-7:]})
+                if isinstance(body.get("privateNotifications"), list):
+                    priv_path = DATA_DIR / "player_notifs.json"
+                    p_data = read_json(priv_path, {"notifications": []})
+                    p_cur = p_data.get("notifications") if isinstance(p_data.get("notifications"), list) else []
+                    p_seen = {str(x.get("id")) for x in p_cur if isinstance(x, dict) and x.get("id")}
+                    for pn in body["privateNotifications"]:
+                        if not isinstance(pn, dict) or not pn.get("message") or not isinstance(pn.get("targets"), list) or not pn.get("targets"):
+                            continue
+                        pid = str(pn.get("id") or f"ann-dm-{int(time.time())}-{secrets.token_hex(3)}")[:64]
+                        if pid in p_seen:
+                            continue
+                        p_seen.add(pid)
+                        p_cur.append({
+                            "id": pid,
+                            "type": "admin_dm",
+                            "message": str(pn["message"])[:500],
+                            "targets": [str(t or "").strip().lower() for t in pn["targets"] if str(t or "").strip()][:20],
+                            "targetLabels": [str(t or "")[:48] for t in (pn.get("targetLabels") or [])][:20],
+                            "at": int(pn.get("at") or time.time()),
+                        })
+                    p_cur.sort(key=lambda x: int(x.get("at", 0) or 0))
+                    write_json_atomic(priv_path, {"notifications": p_cur[-50:]})
 
             if want("audit") and isinstance(body.get("audit"), list):
                 aud_data = read_json(ADMIN_AUDIT_PATH, {"entries": []})
@@ -2588,6 +2848,8 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             return self._send_json(400, {"error": "filename and dataBase64 are required"})
 
         if "," in data_b64 and data_b64.startswith("data:"):
+            if not data_b64.lower().startswith("data:audio/"):
+                return self._send_json(400, {"error": "Only valid audio files are allowed."})
             data_b64 = data_b64.split(",", 1)[1]
 
         safe_name = sanitize_filename(raw_name)

@@ -5,11 +5,11 @@
  * - HTML / JS / CSS / JSON are network-first with offline fallback cache.
  * - Icons & manifest cache cleanly for instant installability.
  */
-const CACHE_NAME = "goon-shooter-pwa-v2";
+const CACHE_NAME = "goon-shooter-pwa-v3";
 const PRECACHE_ASSETS = [
   "/",
   "/manifest.webmanifest",
-  "/icons/logo.svg",
+  "/icons/logo.png",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
   "/icons/icon-maskable-512.png",

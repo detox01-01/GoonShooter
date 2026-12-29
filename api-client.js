@@ -33,6 +33,14 @@
     faceScale: 1.05,
   };
 
+  function safeDecode(s) {
+    try {
+      return decodeURIComponent(String(s || ""));
+    } catch (_) {
+      return String(s || "");
+    }
+  }
+
   let staticMode = false;
   let modeDetected = false;
 
@@ -721,7 +729,7 @@
     }
 
     if (cleanUrl.startsWith("/api/leaderboard/player/") && m === "GET") {
-      const rawName = decodeURIComponent(cleanUrl.slice("/api/leaderboard/player/".length)).trim().toLowerCase();
+      const rawName = safeDecode(cleanUrl.slice("/api/leaderboard/player/".length)).trim().toLowerCase();
       if (!rawName) throw new Error("Player name required");
       const me = getStaticSessionUser();
       const data = ensureStaticUsers();
@@ -811,7 +819,7 @@
     if (cleanUrl.startsWith("/api/admin/feedbacks/") && m === "DELETE") {
       const me = getStaticSessionUser();
       if (!me || me.role !== "admin") throw new Error("Admin access required");
-      const fid = decodeURIComponent(cleanUrl.slice("/api/admin/feedbacks/".length)).trim();
+      const fid = safeDecode(cleanUrl.slice("/api/admin/feedbacks/".length)).trim();
       const arr = readLS("gs_static_feedbacks_v1", []);
       const list = Array.isArray(arr) ? arr : [];
       const next = list.filter((it) => it && String(it.id) !== fid);
@@ -854,7 +862,7 @@
     if (cleanUrl.startsWith("/api/admin/notifications/") && m === "DELETE") {
       const me = getStaticSessionUser();
       if (!me || me.role !== "admin") throw new Error("Admin access required");
-      const nid = decodeURIComponent(cleanUrl.slice("/api/admin/notifications/".length)).trim();
+      const nid = safeDecode(cleanUrl.slice("/api/admin/notifications/".length)).trim();
       const annState = readLS("gs_lb_ann_v1", { prevTop3: null, announcements: [] });
       const anns = Array.isArray(annState.announcements) ? annState.announcements : [];
       const next = anns.filter((it) => it && String(it.id) !== nid);
@@ -991,7 +999,7 @@
     if (cleanUrl.startsWith("/api/admin/users/") && m === "DELETE") {
       const me = getStaticSessionUser();
       if (!me || me.role !== "admin") throw new Error("Admin access required");
-      const rawName = decodeURIComponent(cleanUrl.slice("/api/admin/users/".length)).trim();
+      const rawName = safeDecode(cleanUrl.slice("/api/admin/users/".length)).trim();
       const data = ensureStaticUsers();
       const target = data.users.find((u) => u.username.toLowerCase() === rawName.toLowerCase());
       if (!target) throw new Error("User not found");
@@ -1036,7 +1044,7 @@
       const parts = cleanUrl.slice("/api/audio/".length).split("/");
       if (parts.length === 2) {
         const cat = parts[0];
-        const fname = decodeURIComponent(parts[1]);
+        const fname = safeDecode(parts[1]);
         await idbDeleteAudio(cat, fname);
       }
       const audio = await getCombinedStaticAudio();
@@ -1119,7 +1127,10 @@
       if (!resp.ok) {
         // NEVER silently fall back to fake per-browser localStorage if the real backend returned
         // an error (e.g. 401 Wrong Password, 403 Forbidden, 503 DB_NOT_CONFIGURED)!
-        throw new Error(data.error || `Request failed (${resp.status})`);
+        const apiErr = new Error(data.error || `Request failed (${resp.status})`);
+        apiErr.status = resp.status;
+        apiErr.data = data;
+        throw apiErr;
       }
       return data;
     } catch (err) {
@@ -1139,7 +1150,7 @@
     if (adminScriptPromise) return adminScriptPromise;
     adminScriptPromise = new Promise((resolve, reject) => {
       const s = document.createElement("script");
-      s.src = "/admin.js?v=11";
+      s.src = "/admin.js?v=14";
       s.async = true;
       s.onload = () => resolve(window.GoonAdmin || null);
       s.onerror = () => {

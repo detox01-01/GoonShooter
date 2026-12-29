@@ -6,9 +6,9 @@
   <title>Site Content Editor — Goon Shooter Admin</title>
   <meta name="robots" content="noindex, nofollow, noarchive" />
   <meta name="theme-color" content="#1e2638" />
-  <link rel="icon" type="image/svg+xml" href="/icons/logo.svg" />
+  <link rel="icon" type="image/png" href="/icons/logo.png" />
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/pages.css?v=6" />
+  <link rel="stylesheet" href="/pages.css?v=9" />
   <style>
     .ce-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
     .ce-tab {
@@ -75,7 +75,7 @@
 <body>
   <header class="pg-nav">
     <div class="pg-nav-inner">
-      <a class="pg-brand" href="/"><img src="/icons/logo.svg" alt="logo" width="36" height="36" /><span>Content Editor</span></a>
+      <a class="pg-brand" href="/"><img src="/icons/logo.png" alt="logo" width="36" height="36" /><span>Content Editor</span></a>
       <nav class="pg-links">
         <a href="/play" class="pg-btn sm">← Back to Game</a>
         <a href="/admin-portal" class="pg-btn sm hide-sm">Admin Portal</a>
@@ -134,7 +134,7 @@
     </div>
   </main>
 
-  <script src="/site-content-defaults.js?v=5"></script>
+  <script src="/site-content-defaults.js?v=6"></script>
   <script>
     (() => {
       const DEFAULTS = window.DEFAULT_SITE_CONTENT || {};
@@ -506,10 +506,19 @@
           r2.appendChild(makeField("Enter Button Text", d.confirmText, (v) => (d.confirmText = v)));
           r2.appendChild(makeField("Leave Button Text", d.leaveText, (v) => (d.leaveText = v)));
           g.appendChild(r2);
+          g.appendChild(
+            makeField(
+              "Leave Button Redirect Link (defaults to Cocomelon; falls back to Home / if it fails)",
+              d.leaveUrl,
+              (v) => (d.leaveUrl = v),
+              false,
+              "https://youtu.be/e_04ZrNroTo?si=S_t_foPPhzHW9qNp"
+            )
+          );
           ceFormArea.appendChild(g);
         } else if (activePage === "branding") {
           const MEDIA_SLOTS = [
-            { key: "logo", title: "Website Logo & Favicon", hint: "Square PNG/WebP/JPG (auto-resized max 512×512). Updates header logo & tab icon across all pages.", def: "/icons/logo.svg", contain: true, maxW: 512, maxH: 512, mime: "image/png", crop: false },
+            { key: "logo", title: "Website Logo & Favicon", hint: "Square PNG/WebP/JPG (auto-resized max 512×512). Updates header logo & tab icon across all pages.", def: "/icons/logo.png", contain: true, maxW: 512, maxH: 512, mime: "image/png", crop: false },
             { key: "heroArt", title: "Home Hero Card Artwork", hint: "Shown inside the 'Ready in 2 Seconds' card on Home page (max 640×640).", def: "/icons/icon-512.png", contain: true, maxW: 640, maxH: 640, mime: "image/png", crop: false },
             { key: "bgDesktop", title: "Desktop Background", hint: "Used on laptops/desktops (> 1024px). Auto-compressed to JPG (max 1920×1080).", def: "/icons/bg-desktop.jpg", contain: false, maxW: 1920, maxH: 1080, mime: "image/jpeg", crop: false },
             { key: "bgMobile", title: "Mobile & Tablet Background", hint: "Used on phones/tablets (≤ 1024px). Auto-compressed to JPG (max 1200×1600).", def: "/icons/bg-mobile.jpg", contain: false, maxW: 1200, maxH: 1600, mime: "image/jpeg", crop: false },
@@ -746,6 +755,8 @@
 
       ceSaveBtn.addEventListener("click", async () => {
         setStatus("Saving…");
+        ceSaveBtn.disabled = true;
+        ceSaveBtn.textContent = "⏳ Saving…";
         try {
           const res = await fetch("/api/admin/content", {
             method: "PUT",
@@ -757,9 +768,13 @@
           if (!res.ok) throw new Error(data.error || "Could not save changes.");
           allData = data.content || allData;
           isDirty = false;
+          renderEditor();
           setStatus("Saved! Changes are now live.");
         } catch (err) {
           setStatus(err.message || "Save failed.", true);
+        } finally {
+          ceSaveBtn.disabled = false;
+          ceSaveBtn.textContent = "💾 Save Changes";
         }
       });
 

@@ -178,7 +178,8 @@ class SoundEngine {
       for (const a of doc.querySelectorAll("a[href]")) {
         const href = a.getAttribute("href") || "";
         if (!href || href.startsWith("?") || href.startsWith("../") || href.endsWith("/")) continue;
-        const clean = decodeURIComponent(href.split("?")[0].split("#")[0]);
+        let clean = href.split("?")[0].split("#")[0];
+        try { clean = decodeURIComponent(clean); } catch (_) {}
         if (!AUDIO_EXT_RE.test(clean)) continue;
         // Handle both relative filename ("buzz2.mp3") and rooted path ("/audio/buzz/buzz2.mp3")
         const fileName = clean.split("/").pop();

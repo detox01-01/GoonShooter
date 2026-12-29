@@ -11,9 +11,9 @@
   <meta name="twitter:image" content="https://goonshooter.vercel.app/icons/og-cover.jpg" />
   <link rel="canonical" href="https://goonshooter.vercel.app/login" />
   <meta name="theme-color" content="#1e2638" />
-  <link rel="icon" type="image/svg+xml" href="/icons/logo.svg" />
+  <link rel="icon" type="image/png" href="/icons/logo.png" />
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/pages.css?v=6" />
+  <link rel="stylesheet" href="/pages.css?v=9" />
   <style>
     .g-mode-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
     .g-mode-tab {
@@ -32,7 +32,7 @@
 <body data-content-page="login">
   <header class="pg-nav">
     <div class="pg-nav-inner">
-      <a class="pg-brand" href="/"><img src="/icons/logo.svg" alt="Goon Shooter logo" width="30" height="30" /><span>Goon Shooter</span></a>
+      <a class="pg-brand" href="/"><img src="/icons/logo.png" alt="Goon Shooter logo" width="30" height="30" /><span>Goon Shooter</span></a>
       <nav class="pg-links">
         <a href="/">Home</a>
         <a href="/leaderboard" class="hide-sm">Leaderboard</a>
@@ -60,7 +60,14 @@
         <form id="pgLoginForm" novalidate>
           <label class="pg-field">
             <span id="loginNickLabel">Nickname *</span>
-            <input id="pgNick" type="text" maxlength="32" autocomplete="username" placeholder="Any fun nickname..." required />
+            <div class="nick-input-wrap">
+              <input id="pgNick" type="text" maxlength="32" autocomplete="username" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="3–10 chars (e.g. 3AM_Shot)" required />
+              <div class="nick-tools">
+                <span id="pgNickCounter" class="nick-counter" aria-live="off">0/10</span>
+                <button type="button" id="pgNickShuffle" class="nick-dice-btn" title="Roll a random available username" aria-label="Roll random username">🎲</button>
+              </div>
+            </div>
+            <small id="pgNickStatus" class="nick-status" aria-live="polite"></small>
           </label>
           <label class="pg-field">
             <span id="loginPassLabel">Password (optional)</span>
@@ -87,9 +94,15 @@
 
         <form id="gCreateForm" novalidate>
           <label class="pg-field">
-            <span>Pick Your Nickname *</span>
-            <input id="gNewNick" type="text" maxlength="32" placeholder="Choose a unique nickname..." required />
-            <small>Any fun nickname works — shown on the leaderboard.</small>
+            <span>Pick Your Username *</span>
+            <div class="nick-input-wrap">
+              <input id="gNewNick" type="text" maxlength="10" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="e.g. 3AM_Shot" required />
+              <div class="nick-tools">
+                <span id="gNewNickCounter" class="nick-counter" aria-live="off">0/10</span>
+                <button type="button" id="gNewNickShuffle" class="nick-dice-btn" title="Roll a random available username" aria-label="Roll random username">🎲</button>
+              </div>
+            </div>
+            <small id="gNewNickStatus" class="nick-status" aria-live="polite">3–10 chars: letters, numbers, and _</small>
           </label>
           <p id="gCreateErr" class="pg-err" aria-live="polite"></p>
           <button type="submit" class="pg-btn primary big full">Create Account &amp; Play</button>
@@ -120,6 +133,7 @@
     </div>
   </main>
 
+  <script src="/username-helper.js?v=1"></script>
   <script>
     (async () => {
       const stdView = document.getElementById("standardLoginView");
@@ -142,6 +156,25 @@
       const gLinkErr = document.getElementById("gLinkErr");
       const gCancelSetup = document.getElementById("gCancelSetup");
       let pendingCredential = "";
+
+      const pgNickCtrl = window.GoonUsername
+        ? window.GoonUsername.attach(nick, {
+            counterEl: document.getElementById("pgNickCounter"),
+            statusEl: document.getElementById("pgNickStatus"),
+            shuffleBtn: document.getElementById("pgNickShuffle"),
+            autoFill: false,
+            strictNew: false,
+          })
+        : null;
+      const gNewNickCtrl = window.GoonUsername
+        ? window.GoonUsername.attach(gNewNick, {
+            counterEl: document.getElementById("gNewNickCounter"),
+            statusEl: document.getElementById("gNewNickStatus"),
+            shuffleBtn: document.getElementById("gNewNickShuffle"),
+            autoFill: false,
+            strictNew: true,
+          })
+        : null;
 
       function showSetupMode(mode) {
         const isCreate = mode === "create";
@@ -171,6 +204,8 @@
         }
       } catch (_) {}
 
+      if (pgNickCtrl) pgNickCtrl.rollNew(true);
+
       form.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         errEl.textContent = "";
@@ -189,7 +224,12 @@
             body: JSON.stringify({ username: u, password: pass.value }),
           });
           const data = await resp.json();
-          if (!resp.ok) throw new Error(data.error || "Could not sign in.");
+          if (!resp.ok) {
+            if (data.code === "NICK_TAKEN" && data.suggestedUsername && pgNickCtrl) {
+              pgNickCtrl.applySuggestion(data.suggestedUsername, `Rolled fresh name: ${data.suggestedUsername}`);
+            }
+            throw new Error(data.error || "Could not sign in.");
+          }
           okEl.textContent = data.created ? "Account created! Starting game…" : "Welcome back! Starting game…";
           location.href = "/play";
         } catch (err) {
@@ -200,6 +240,14 @@
       gCreateForm.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         gCreateErr.textContent = "";
+        if (gNewNickCtrl) {
+          const v = gNewNickCtrl.validate();
+          if (!v.valid) {
+            gCreateErr.textContent = v.error || "Choose a valid username (3–10 chars).";
+            gNewNick.focus();
+            return;
+          }
+        }
         try {
           const resp = await fetch("/api/auth/google", {
             method: "POST",
@@ -208,7 +256,12 @@
             body: JSON.stringify({ credential: pendingCredential, mode: "create", nickname: gNewNick.value.trim() }),
           });
           const d = await resp.json();
-          if (!resp.ok) throw new Error(d.error || "Could not create account.");
+          if (!resp.ok) {
+            if (d.code === "NICK_TAKEN" && d.suggestedUsername && gNewNickCtrl) {
+              gNewNickCtrl.applySuggestion(d.suggestedUsername, `Rolled fresh name: ${d.suggestedUsername}`);
+            }
+            throw new Error(d.error || "Could not create account.");
+          }
           location.href = "/play";
         } catch (e) {
           gCreateErr.textContent = e.message;
@@ -266,7 +319,12 @@
                     gEmailPill.textContent = d.googleEmail || "Google account verified";
                     const sm = document.getElementById("gSetupMsg");
                     if (sm && d.message) sm.textContent = d.message;
-                    gNewNick.value = d.suggestedName || "";
+                    const freshName = d.suggestedUsername || (window.GoonUsername ? window.GoonUsername.generateLocalCandidate("primary") : "");
+                    if (gNewNickCtrl && freshName) {
+                      gNewNickCtrl.applySuggestion(freshName, "Suggested for you — edit or tap 🎲");
+                    } else {
+                      gNewNick.value = freshName || d.suggestedName || "";
+                    }
                     if (d.suggestLink) gLinkNick.value = d.suggestedName || "";
                     stdView.hidden = true;
                     setupView.hidden = false;
@@ -292,6 +350,6 @@
       } catch (_) {}
     })();
   </script>
-  <script src="/site-content-loader.js?v=7"></script>
+  <script src="/site-content-loader.js?v=10"></script>
 </body>
 </html>

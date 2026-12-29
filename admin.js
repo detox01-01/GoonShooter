@@ -39,10 +39,15 @@
   const adminNotifyForm = document.getElementById("adminNotifyForm");
   const adminNotifyInput = document.getElementById("adminNotifyInput");
   const adminNotifyCount = document.getElementById("adminNotifyCount");
+  const adminMentionMenu = document.getElementById("adminMentionMenu");
+  const adminNotifyTargetBar = document.getElementById("adminNotifyTargetBar");
   const adminNotifySendBtn = document.getElementById("adminNotifySendBtn");
   const adminNotifyRefreshBtn = document.getElementById("adminNotifyRefreshBtn");
   const adminNotifyList = document.getElementById("adminNotifyList");
   let cachedAdminNotifs = [];
+  let mentionMatches = [];
+  let mentionActiveIdx = 0;
+  let mentionSpan = null; // { start, end }
 
   // Player Feedback Tab DOM
   const adminFbCountBadge = document.getElementById("adminFbCountBadge");
@@ -419,6 +424,12 @@
         ["notifications", "Notifications", Array.isArray(parsed.notifications) ? `${parsed.notifications.length}` : null],
         ["audit", "Audit Log", Array.isArray(parsed.audit) ? `${parsed.audit.length}` : null],
       ].filter(([, , info]) => info !== null);
+      const privNotifCount = Array.isArray(parsed.privateNotifications) ? parsed.privateNotifications.length : 0;
+      if (privNotifCount > 0) {
+        const nIdx = labels.findIndex(([k]) => k === "notifications");
+        if (nIdx >= 0) labels[nIdx][2] = `${labels[nIdx][2]} + ${privNotifCount} DM`;
+        else labels.push(["notifications", "Private @mention DMs", `${privNotifCount}`]);
+      }
 
       if (!labels.length) throw new Error("No recognized backup sections found in this JSON file.");
       pendingImportData = parsed;
@@ -1360,8 +1371,9 @@
       return;
     }
     for (const n of cachedAdminNotifs) {
+      const isDm = n.type === "admin_dm";
       const card = document.createElement("div");
-      card.className = `fb-admin-card${n.type === "admin" ? " is-admin-ann" : ""}`;
+      card.className = `fb-admin-card${n.type === "admin" ? " is-admin-ann" : ""}${isDm ? " is-admin-ann" : ""}`;
 
       const head = document.createElement("div");
       head.className = "fb-admin-head";
@@ -1370,8 +1382,13 @@
       who.className = "fb-admin-who";
 
       const tag = document.createElement("span");
-      tag.className = `fb-type-pill ${n.type === "admin" ? "admin-ann" : "idea"}`;
-      tag.textContent = n.type === "admin" ? "📢 Admin" : `🏆 #${n.rank || 1}`;
+      tag.className = `fb-type-pill ${isDm ? "admin-dm" : n.type === "admin" ? "admin-ann" : "idea"}`;
+      if (isDm) {
+        const lbls = Array.isArray(n.targetLabels) && n.targetLabels.length ? n.targetLabels : n.targets || [];
+        tag.textContent = `🎯 @${lbls.join(", @")}`;
+      } else {
+        tag.textContent = n.type === "admin" ? "📢 Everyone" : `🏆 #${n.rank || 1}`;
+      }
       who.appendChild(tag);
 
       const tm = document.createElement("span");
@@ -1383,9 +1400,12 @@
       delBtn.type = "button";
       delBtn.className = "ink-btn mini-btn";
       delBtn.textContent = "Delete";
-      delBtn.title = "Remove this notification for everyone";
+      delBtn.title = isDm ? "Delete this private message" : "Remove this notification for everyone";
       delBtn.addEventListener("click", async () => {
-        if (!window.confirm("Delete this notification for all players?")) return;
+        const confirmTxt = isDm
+          ? "Delete this private notification?"
+          : "Delete this notification for all players?";
+        if (!window.confirm(confirmTxt)) return;
         try {
           const res = await api(`/api/admin/notifications/${encodeURIComponent(n.id)}`, { method: "DELETE" });
           cachedAdminNotifs = Array.isArray(res.notifications)
@@ -1412,11 +1432,155 @@
     }
   }
 
-  async function loadAdminNotifications(silent = false) {
+  function extractMentionedUsers(text) {
+    const src = String(text || "");
+    if (!src.includes("@") || !cachedUsers.length) return [];
+    const players = cachedUsers
+      .filter((u) => u && u.username)
+      .map((u) => String(u.username))
+      .sort((a, b) => b.length - a.length); // match longest names first (e.g. "Raju jr" before "raju")!
+    const found = [];
+    const seen = new Set();
+    const claimed = []; // prevent shorter names (e.g. @raju) matching inside longer ones (e.g. @Raju jr)!
+    const lowerSrc = src.toLowerCase();
+    for (const uname of players) {
+      const needle = `@${uname.toLowerCase()}`;
+      let pos = 0;
+      while ((pos = lowerSrc.indexOf(needle, pos)) !== -1) {
+        const end = pos + needle.length;
+        const overlaps = claimed.some(([s, e]) => pos < e && end > s);
+        const prevCh = pos > 0 ? lowerSrc[pos - 1] : " ";
+        const nextCh = lowerSrc[end] || " ";
+        const validStart = /[\s(,;:]/.test(prevCh);
+        const validEnd = /[\s.,!?;:)\]]/.test(nextCh);
+        if (!overlaps && validStart && validEnd && !seen.has(uname.toLowerCase())) {
+          seen.add(uname.toLowerCase());
+          claimed.push([pos, end]);
+          found.push(uname);
+          break;
+        }
+        pos = end;
+      }
+    }
+    return found;
+  }
+
+  function updateNotifyTargetUI() {
+    const matched = extractMentionedUsers(adminNotifyInput?.value || "");
+    const isPriv = matched.length > 0;
+    if (adminNotifyTargetBar) {
+      adminNotifyTargetBar.classList.toggle("is-private", isPriv);
+      adminNotifyTargetBar.textContent = isPriv
+        ? `🎯 Sending ONLY to: ${matched.map((n) => `@${n}`).join(", ")}`
+        : "📢 Sending to: Everyone (all players)";
+    }
+    if (adminNotifySendBtn && !adminNotifySendBtn.disabled) {
+      adminNotifySendBtn.textContent = isPriv
+        ? `🎯 Send Private Alert (${matched.length})`
+        : "📢 Send Notification to All Players";
+    }
+    return matched;
+  }
+
+  function hideMentionMenu() {
+    mentionMatches = [];
+    mentionSpan = null;
+    mentionActiveIdx = 0;
+    if (adminMentionMenu) {
+      adminMentionMenu.hidden = true;
+      adminMentionMenu.innerHTML = "";
+    }
+  }
+
+  function insertMention(username) {
+    if (!adminNotifyInput || !mentionSpan) return;
+    const val = adminNotifyInput.value || "";
+    const before = val.slice(0, mentionSpan.start);
+    const after = val.slice(mentionSpan.end);
+    const insert = `@${username} `;
+    adminNotifyInput.value = before + insert + after;
+    const nextPos = before.length + insert.length;
+    adminNotifyInput.focus();
+    adminNotifyInput.setSelectionRange(nextPos, nextPos);
+    if (adminNotifyCount) adminNotifyCount.textContent = `${adminNotifyInput.value.length} / 280`;
+    hideMentionMenu();
+    updateNotifyTargetUI();
+  }
+
+  function renderMentionMenu() {
+    if (!adminMentionMenu || !mentionMatches.length) {
+      hideMentionMenu();
+      return;
+    }
+    adminMentionMenu.innerHTML = "";
+    mentionMatches.forEach((u, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.role = "option";
+      btn.className = `mention-item${idx === mentionActiveIdx ? " active" : ""}`;
+      btn.setAttribute("aria-selected", String(idx === mentionActiveIdx));
+      const left = document.createElement("span");
+      left.textContent = `@${u.username}`;
+      const right = document.createElement("small");
+      right.textContent = u.role === "admin" ? "ADMIN" : `Lvl ${Number(u.highestLevel) || 0}`;
+      btn.append(left, right);
+      btn.addEventListener("mousedown", (ev) => {
+        ev.preventDefault(); // keep textarea focus!
+        insertMention(u.username);
+      });
+      adminMentionMenu.appendChild(btn);
+    });
+    adminMentionMenu.hidden = false;
+  }
+
+  function refreshMentionAutocomplete() {
+    if (!adminNotifyInput) return;
+    const val = adminNotifyInput.value || "";
+    const caret = typeof adminNotifyInput.selectionStart === "number" ? adminNotifyInput.selectionStart : val.length;
+    const uptoCaret = val.slice(0, caret);
+    const m = uptoCaret.match(/(?:^|[\s(,;:])@([^\n@]{0,28})$/);
+    if (!m) {
+      hideMentionMenu();
+      return;
+    }
+    const query = m[1].toLowerCase();
+    const start = caret - m[1].length - 1;
+    const matches = cachedUsers
+      .filter((u) => u && u.username && (!query || String(u.username).toLowerCase().includes(query)))
+      .sort((a, b) => {
+        const al = a.username.toLowerCase();
+        const bl = b.username.toLowerCase();
+        const aPre = query && al.startsWith(query) ? 0 : 1;
+        const bPre = query && bl.startsWith(query) ? 0 : 1;
+        return aPre - bPre || al.localeCompare(bl);
+      })
+      .slice(0, 8);
+    if (!matches.length) {
+      hideMentionMenu();
+      return;
+    }
+    mentionSpan = { start, end: caret };
+    mentionMatches = matches;
+    mentionActiveIdx = 0;
+    renderMentionMenu();
+  }
+
+  async function loadAdminNotifications(silent = false, refreshUsers = false) {
     try {
+      if (refreshUsers || !cachedUsers.length) {
+        api("/api/admin/users", { method: "GET" })
+          .then((ud) => {
+            if (Array.isArray(ud?.users)) {
+              cachedUsers = ud.users;
+              updateNotifyTargetUI();
+            }
+          })
+          .catch(() => {});
+      }
       const data = await api("/api/admin/notifications", { method: "GET" });
       cachedAdminNotifs = Array.isArray(data.notifications) ? data.notifications : [];
       renderAdminNotifications();
+      updateNotifyTargetUI();
     } catch (err) {
       if (!silent) setFeedback(`Could not load notifications: ${err.message}`, true);
     }
@@ -1425,8 +1589,33 @@
   adminNotifyInput?.addEventListener("input", () => {
     const len = (adminNotifyInput.value || "").length;
     if (adminNotifyCount) adminNotifyCount.textContent = `${len} / 280`;
+    updateNotifyTargetUI();
+    refreshMentionAutocomplete();
   });
-  adminNotifyRefreshBtn?.addEventListener("click", () => loadAdminNotifications(false));
+  adminNotifyInput?.addEventListener("click", refreshMentionAutocomplete);
+  adminNotifyInput?.addEventListener("keydown", (ev) => {
+    if (!adminMentionMenu || adminMentionMenu.hidden || !mentionMatches.length) return;
+    if (ev.key === "ArrowDown") {
+      ev.preventDefault();
+      mentionActiveIdx = (mentionActiveIdx + 1) % mentionMatches.length;
+      renderMentionMenu();
+    } else if (ev.key === "ArrowUp") {
+      ev.preventDefault();
+      mentionActiveIdx = (mentionActiveIdx - 1 + mentionMatches.length) % mentionMatches.length;
+      renderMentionMenu();
+    } else if (ev.key === "Enter" || ev.key === "Tab") {
+      ev.preventDefault();
+      const pick = mentionMatches[mentionActiveIdx];
+      if (pick) insertMention(pick.username);
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      hideMentionMenu();
+    }
+  });
+  adminNotifyInput?.addEventListener("blur", () => {
+    setTimeout(hideMentionMenu, 140);
+  });
+  adminNotifyRefreshBtn?.addEventListener("click", () => loadAdminNotifications(false, true));
   adminNotifyForm?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (!adminNotifyInput) return;
@@ -1436,6 +1625,13 @@
       adminNotifyInput.focus();
       return;
     }
+    if (!cachedUsers.length) {
+      try {
+        const ud = await api("/api/admin/users", { method: "GET" });
+        if (Array.isArray(ud?.users)) cachedUsers = ud.users;
+      } catch (_) {}
+    }
+    const targets = extractMentionedUsers(message);
     if (adminNotifySendBtn) {
       adminNotifySendBtn.disabled = true;
       adminNotifySendBtn.textContent = "Sending...";
@@ -1443,20 +1639,25 @@
     try {
       const res = await api("/api/admin/notifications", {
         method: "POST",
-        body: JSON.stringify({ message }),
+        body: JSON.stringify(targets.length ? { message, targets } : { message }),
       });
       adminNotifyInput.value = "";
       if (adminNotifyCount) adminNotifyCount.textContent = "0 / 280";
+      hideMentionMenu();
       cachedAdminNotifs = Array.isArray(res.notifications) ? res.notifications : cachedAdminNotifs;
       renderAdminNotifications();
       window.GoonGame?.refreshAnnouncements?.();
-      setFeedback("📢 Announcement sent to all players!");
+      setFeedback(
+        targets.length
+          ? `🎯 Private alert sent ONLY to ${targets.map((n) => `@${n}`).join(", ")}!`
+          : "📢 Announcement sent to all players!"
+      );
     } catch (err) {
       setFeedback(err.message, true);
     } finally {
       if (adminNotifySendBtn) {
         adminNotifySendBtn.disabled = false;
-        adminNotifySendBtn.textContent = "📢 Send Notification to All Players";
+        updateNotifyTargetUI();
       }
     }
   });
@@ -1756,7 +1957,9 @@
     }
 
     list.forEach((relPath) => {
-      const name = decodeURIComponent(relPath.split("/").pop());
+      const cleanRel = String(relPath || "").split("?")[0];
+      let name = cleanRel.split("/").pop() || "";
+      try { name = decodeURIComponent(name); } catch (_) {}
       const isUploadedBlob = relPath.startsWith("/api/audio/blob") || relPath.startsWith("local://") || relPath.startsWith("data/audio_states/");
       const isStaticDefault = activeRegion === "default" && !relPath.startsWith("/api/audio/blob") && !relPath.startsWith("local://");
       const isDisabled = isStaticDefault && disabledSet.has(relPath);
@@ -1790,7 +1993,7 @@
           const clipMap = await window.GoonAPI.getLocalAudioClipMap();
           if (clipMap[relPath]) adminAudioPreview.src = clipMap[relPath];
         } else {
-          adminAudioPreview.src = `${relPath}?v=${Date.now()}`;
+          adminAudioPreview.src = `${cleanRel}?v=${Date.now()}`;
         }
         adminAudioPreview.play().catch(() => {});
       });

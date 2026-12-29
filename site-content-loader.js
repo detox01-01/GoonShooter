@@ -96,6 +96,7 @@
   window.GoonShowMaintenance = showMaintenanceOverlay;
 
   const AGE_GATE_PREFIX = "gs_age_ok_v2_";
+  const DEFAULT_UNDER18_URL = "https://youtu.be/e_04ZrNroTo?si=S_t_foPPhzHW9qNp";
   const DEFAULT_AGE_GATE = {
     enabled: true,
     badge: "18+ MATURE PARODY",
@@ -104,8 +105,21 @@
       "Goon Shooter is a lighthearted cartoon parody made for adults. It contains no nudity, but includes mature humor and strong language in its audio clips.",
     audioHint: "🎧 Headphones recommended (or tap Mute inside the game).",
     confirmText: "I'm 18+ — Enter",
-    leaveText: "Leave",
+    leaveText: "NO I am not 18",
+    leaveUrl: DEFAULT_UNDER18_URL,
   };
+
+  function getSafeRedirectUrl(rawUrl) {
+    const s = String(rawUrl || "").trim();
+    if (!s) return DEFAULT_UNDER18_URL;
+    try {
+      const parsed = new URL(s);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.href;
+      }
+    } catch (_) {}
+    return "";
+  }
 
   let cachedAgeGateCfg = { ...DEFAULT_AGE_GATE };
 
@@ -208,21 +222,50 @@
     const leaveBtn = document.createElement("button");
     leaveBtn.type = "button";
     leaveBtn.style.cssText =
-      "font-family:inherit;font-weight:900;font-size:0.92rem;min-height:44px;padding:9px 12px;border-radius:12px;border:2px solid #141925;background:#f2eee2;color:#1e2329;cursor:pointer;box-shadow:2px 2.5px 0 rgba(0,0,0,0.35);";
-    leaveBtn.textContent = g.leaveText || "Leave";
+      "font-family:inherit;font-weight:900;font-size:0.86rem;line-height:1.2;min-height:46px;padding:8px 10px;border-radius:12px;border:2px solid #141925;background:#f2eee2;color:#1e2329;cursor:pointer;box-shadow:2px 2.5px 0 rgba(0,0,0,0.35);";
+    leaveBtn.textContent = g.leaveText || "NO I am not 18";
     leaveBtn.addEventListener("click", () => {
       if (isPreview) {
         wrap.remove();
         document.body.style.overflow = prevOverflow;
         return;
       }
-      location.href = "https://www.google.com";
+      const targetUrl = getSafeRedirectUrl(g.leaveUrl);
+      if (!targetUrl) {
+        location.href = "/";
+        return;
+      }
+      let leftPage = false;
+      const cancelFallback = () => {
+        leftPage = true;
+        clearTimeout(fallbackTimer);
+      };
+      const fallbackTimer = setTimeout(() => {
+        if (!leftPage && document.visibilityState !== "hidden") {
+          location.href = "/";
+        }
+      }, 2500);
+      window.addEventListener("pagehide", cancelFallback, { once: true });
+      window.addEventListener("beforeunload", cancelFallback, { once: true });
+      document.addEventListener(
+        "visibilitychange",
+        () => {
+          if (document.visibilityState === "hidden") cancelFallback();
+        },
+        { once: true }
+      );
+      try {
+        location.assign(targetUrl);
+      } catch (_) {
+        cancelFallback();
+        location.href = "/";
+      }
     });
 
     const okBtn = document.createElement("button");
     okBtn.type = "button";
     okBtn.style.cssText =
-      "font-family:inherit;font-weight:900;font-size:0.92rem;min-height:44px;padding:9px 12px;border-radius:12px;border:2px solid #141925;background:linear-gradient(180deg,#ffe999,#f4bd46);color:#1e2329;cursor:pointer;box-shadow:2px 2.5px 0 rgba(0,0,0,0.4);";
+      "font-family:inherit;font-weight:900;font-size:0.86rem;line-height:1.2;min-height:46px;padding:8px 10px;border-radius:12px;border:2px solid #141925;background:linear-gradient(180deg,#ffe999,#f4bd46);color:#1e2329;cursor:pointer;box-shadow:2px 2.5px 0 rgba(0,0,0,0.4);";
     okBtn.textContent = g.confirmText || "I'm 18+ — Enter";
     okBtn.addEventListener("click", () => {
       if (!isPreview) {

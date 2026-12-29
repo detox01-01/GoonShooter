@@ -133,7 +133,7 @@
             statusEl,
             strictNew
               ? "Already taken — tap 🎲 for a fresh one."
-              : "Already registered — enter your password to sign in.",
+              : "Already registered — sign in with your password or Google.",
             strictNew ? "err" : "info"
           );
         }

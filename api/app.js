@@ -2152,11 +2152,20 @@ module.exports = async function handler(req, res) {
         if ((matched.role || "player") === "admin") {
           return sendJson(res, 403, { error: "Invalid nickname or password." });
         }
+        if (matched.googleSub && matched.hasPassword === false) {
+          return sendJson(res, 401, {
+            error: 'This account signs in with Google. Please tap "Sign in with Google" to continue.',
+            code: "GOOGLE_ONLY_ACCOUNT",
+          });
+        }
         if (!verifyPassword(password, matched.salt, matched.hash)) {
+          const gHint = matched.googleSub
+            ? ' (Or tap "Sign in with Google" if you signed up with Google.)'
+            : "";
           return sendJson(res, 401, {
             error: usedDefaultPassword
-              ? "Wrong password! (Default password 1234 did not match this nickname.)"
-              : "Wrong password for this nickname.",
+              ? `Wrong password! (Default password 1234 did not match this nickname.)${gHint}`
+              : `Wrong password for this nickname.${gHint}`,
           });
         }
         matched.lastLoginAt = nowSec;
@@ -2335,6 +2344,7 @@ module.exports = async function handler(req, res) {
         }
         target.googleSub = sub;
         if (gEmail) target.googleEmail = gEmail;
+        if (target.hasPassword !== false) target.hasPassword = true;
         target.lastLoginAt = nowSec;
         target.loginCount = (Number(target.loginCount) || 0) + 1;
         matched = target;
@@ -2373,6 +2383,7 @@ module.exports = async function handler(req, res) {
           role: "player",
           googleSub: sub,
           googleEmail: gEmail,
+          hasPassword: false,
           salt,
           hash,
           bestScore: 0,

@@ -1328,6 +1328,8 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 target["googleSub"] = sub
                 if g_email:
                     target["googleEmail"] = g_email
+                if target.get("hasPassword") is not False:
+                    target["hasPassword"] = True
                 target["lastLoginAt"] = now_ts
                 target["loginCount"] = int(target.get("loginCount", 0)) + 1
                 matched = target
@@ -1366,6 +1368,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                     "role": "player",
                     "googleSub": sub,
                     "googleEmail": g_email,
+                    "hasPassword": False,
                     "salt": salt_hex,
                     "hash": hash_hex,
                     "bestScore": 0,
@@ -1551,12 +1554,21 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 write_json_atomic(USERS_PATH, users_data)
                 created = True
             else:
+                if matched.get("googleSub") and matched.get("hasPassword") is False:
+                    return self._send_json(
+                        401,
+                        {
+                            "error": 'This account signs in with Google. Please tap "Sign in with Google" to continue.',
+                            "code": "GOOGLE_ONLY_ACCOUNT",
+                        },
+                    )
                 if not verify_password(password, matched["salt"], matched["hash"]):
                     time.sleep(0.25)
+                    g_hint = ' (Or tap "Sign in with Google" if you signed up with Google.)' if matched.get("googleSub") else ""
                     msg = (
-                        "Wrong password! (Default password 1234 did not match this nickname.)"
+                        f"Wrong password! (Default password 1234 did not match this nickname.){g_hint}"
                         if used_default_password
-                        else "Wrong password for this nickname."
+                        else f"Wrong password for this nickname.{g_hint}"
                     )
                     return self._send_json(401, {"error": msg})
                 if require_admin and matched.get("role") != "admin":

@@ -2,1086 +2,251 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>Play Goon Shooter — 30-Level Mosquito Shooter Game</title>
-  <meta name="description" content="Play Goon Shooter live in your browser! Fight 30 Kerala-themed levels, wild bosses, Aim/Coil/Flash/Zap powers, and climb the global Top-10 leaderboard." />
-  <meta property="og:title" content="Play Goon Shooter — 30-Level Mosquito Shooter Game" />
-  <meta property="og:image" content="https://goonshooter.vercel.app/icons/og-cover.jpg" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:image" content="https://goonshooter.vercel.app/icons/og-cover.jpg" />
-  <link rel="canonical" href="https://goonshooter.vercel.app/play" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Goon Shooter — Free Kerala Mosquito Shooter Game Online</title>
+  <meta name="description" content="Play Goon Shooter free in your browser! A funny Kerala nighttime bedroom mosquito shooter game with 30 levels, wild bosses, Aim/Coil/Flash/Zap powers, custom faces, and a live Top-50 leaderboard." />
+  <meta name="keywords" content="Goon Shooter, Goon Shooter game, play Goon Shooter online, mosquito shooter game, Kerala browser game, night mosquito game, bed mosquito shooting game, free arcade game" />
+  <link rel="canonical" href="https://goonshooter.vercel.app/" />
   <meta name="theme-color" content="#1e2638" />
-  <meta name="mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="Goon Shooter" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Goon Shooter — Free Kerala Mosquito Shooter Game" />
+  <meta property="og:description" content="30 Kerala-themed nighttime levels, hilarious bosses, regional audio, custom faces, and a live Top-50 leaderboard. Free — no download needed!" />
+  <meta property="og:image" content="https://goonshooter.vercel.app/icons/og-cover.jpg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:url" content="https://goonshooter.vercel.app/" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Goon Shooter — Free Mosquito Shooter Game" />
+  <meta name="twitter:description" content="Listen for the buzz, lead your shot, defeat 30 Kerala levels & claim the #1 Crown!" />
+  <meta name="twitter:image" content="https://goonshooter.vercel.app/icons/og-cover.jpg" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/png" href="/icons/logo.png" />
   <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=14" />
-</head>
-<body>
-  <div class="app-shell">
-    <!-- Minimal Single-Row Cozy Nighttime Header -->
-    <header class="hud" aria-label="Goon Shooter controls and score">
-      <div class="hud-brand">
-        <img src="icons/logo.png" alt="" class="brand-logo" width="28" height="28" />
-        <div class="brand-stack">
-          <span id="brandTitle" class="brand-title">Goon Shooter</span>
-          <a
-            id="brandIgLink"
-            class="brand-watermark"
-            href="https://www.instagram.com/goon_shooter.in/?utm_source=ig_web_button_share_sheet"
-            target="_blank"
-            rel="noopener noreferrer"
-            title="Connect on Instagram @goon_shooter.in"
-            aria-label="Connect on Instagram @goon_shooter.in"
-          >
-            <span>connect on</span>
-            <svg class="ig-logo" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-              <defs>
-                <linearGradient id="gsIgGrad" x1="0%" y1="100%" x2="100%" y2="0%">
-                  <stop offset="0%" stop-color="#feda75" />
-                  <stop offset="35%" stop-color="#fa7e1e" />
-                  <stop offset="65%" stop-color="#d62976" />
-                  <stop offset="100%" stop-color="#4f5bd5" />
-                </linearGradient>
-              </defs>
-              <rect x="2" y="2" width="20" height="20" rx="5.5" fill="none" stroke="url(#gsIgGrad)" stroke-width="2.4" />
-              <circle cx="12" cy="12" r="4.6" fill="none" stroke="url(#gsIgGrad)" stroke-width="2.2" />
-              <circle cx="17.5" cy="6.6" r="1.4" fill="url(#gsIgGrad)" />
-            </svg>
-          </a>
-        </div>
-      </div>
-
-      <div class="hud-right">
-        <div class="score-badge" title="Current score">
-          <span class="label">SCORE</span>
-          <span id="scoreValue" class="value">0</span>
-        </div>
-        <span id="bestValue" hidden>0</span>
-
-        <div class="hud-center">
-          <button id="startBtn" type="button" class="ink-btn primary hud-play-btn" title="Start game">
-            <span aria-hidden="true">▶</span><span class="play-txt"> Start</span>
-          </button>
-          <button id="stopBtn" type="button" class="ink-btn danger hud-play-btn" disabled title="Pause game">
-            <span aria-hidden="true">■</span><span class="play-txt"> Stop</span>
-          </button>
-        </div>
-
-        <button id="leaderboardBtn" type="button" class="ink-btn icon-btn lb-btn" title="Top 10 Leaderboard">
-          <span aria-hidden="true">🏆</span>
-        </button>
-
-        <div class="hud-menu-wrap">
-          <button id="hudMenuBtn" type="button" class="ink-btn icon-btn menu-btn" aria-expanded="false" aria-controls="hudMenuPopover" title="Menu">
-            <span aria-hidden="true">☰</span>
-            <span id="hudMenuDot" class="menu-dot" hidden></span>
-          </button>
-          <div id="hudMenuPopover" class="hud-menu-popover" hidden>
-            <button id="notifBtn" type="button" class="hud-menu-item">
-              <span aria-hidden="true">🔔</span>
-              <span>Alerts</span>
-              <span id="notifBadge" class="notif-badge inline" hidden>0</span>
-            </button>
-            <button id="muteBtn" type="button" class="hud-menu-item" aria-pressed="false">
-              <span id="muteIcon" aria-hidden="true">🔊</span>
-              <span>Sound</span>
-            </button>
-            <button id="fullscreenBtn" type="button" class="hud-menu-item" aria-pressed="false">
-              <span id="fullscreenIcon" aria-hidden="true">⛶</span>
-              <span>Fullscreen</span>
-            </button>
-            <button id="guideBtn" type="button" class="hud-menu-item">
-              <span aria-hidden="true">❓</span>
-              <span>How to Play</span>
-            </button>
-            <button id="adminQuickBtn" type="button" class="hud-menu-item admin-item" hidden>
-              <span aria-hidden="true">🛠</span>
-              <span>Admin Panel</span>
-            </button>
-          </div>
-        </div>
-
-        <button id="playerChip" type="button" class="player-chip" hidden title="Your Profile">
-          <span id="playerChipIcon" aria-hidden="true">👤</span>
-          <img id="playerChipImg" class="chip-avatar-img" alt="" hidden />
-          <span id="playerNameText" class="player-name"></span>
-        </button>
-      </div>
-    </header>
-
-    <!-- Full-screen Hand-Drawn Nighttime Stage -->
-    <main class="stage-wrap">
-      <!-- Animated Level & Target Meter -->
-      <div id="meterBar" class="meter-bar" aria-label="Level target progress">
-        <span id="levelBadge" class="lvl-pill">LVL 1</span>
-        <div class="meter-track" role="progressbar" aria-valuemin="0" aria-valuemax="5" aria-valuenow="0">
-          <div id="meterFill" class="meter-fill"></div>
-        </div>
-        <span id="meterText" class="meter-text">0 / 5</span>
-        <span id="ammoBadge" class="ammo-pill empty" title="2 bullets per mosquito / swarm" aria-label="Bullets for current wave">○○ 0/2</span>
-      </div>
-
-      <!-- Compact Stage Info Row (Theme, Boss tag, Power Cut, Combo Streak, Strikes) -->
-      <div id="stageMetaBar" class="stage-meta-bar" aria-live="polite">
-        <span id="themePill" class="meta-pill theme-pill">🏠 Hostel Night</span>
-        <span id="bossPill" class="meta-pill boss-pill" hidden>👑 BOSS</span>
-        <span id="powerCutPill" class="meta-pill cut-pill" hidden>⚡ Power Cut</span>
-        <span id="streakPill" class="meta-pill streak-pill" hidden>🔥 3×</span>
-        <span id="strikesPill" class="meta-pill strikes-pill" hidden>❤️❤️❤️❤️❤️</span>
-      </div>
-
-      <!-- Global Top-3 Overtake Announcement Toast (shown to all users) -->
-      <div id="overtakeToast" class="overtake-toast" hidden role="status" aria-live="polite">
-        <span id="overtakeToastText" class="overtake-toast-text"></span>
-        <button id="overtakeToastClose" type="button" class="overtake-toast-close" aria-label="Dismiss announcement">×</button>
-      </div>
-
-      <!-- Animated Top-3 Rank Gain / Loss Popup (shows even mid-game!) -->
-      <div id="rankChangePopup" class="rank-change-popup" hidden role="status" aria-live="polite">
-        <div id="rankChangeIcon" class="rcp-icon" aria-hidden="true">👑</div>
-        <div class="rcp-copy">
-          <strong id="rankChangeTitle" class="rcp-title">Rank Upgraded!</strong>
-          <span id="rankChangeSub" class="rcp-sub">Crown equipped!</span>
-        </div>
-      </div>
-
-      <!-- Interactive New-Player Tutorial Bar (hands-on simulation: Lead Shot + Power-Up!) -->
-      <div id="tutorialBar" class="tutorial-bar" hidden role="dialog" aria-label="Interactive how to play guide">
-        <div class="tut-head">
-          <strong id="tutTitle" class="tut-title">Step 1/2 — Shoot AHEAD!</strong>
-          <button id="tutSkipBtn" type="button" class="tut-skip-btn">Skip</button>
-        </div>
-        <p id="tutDesc" class="tut-desc">Aim at the golden dashed ring ahead of the mosquito, then shoot!</p>
-      </div>
-
-      <!-- Tutorial Complete Card -->
-      <div id="tutorialDoneModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="tutDoneTitle">
-        <div class="admin-panel tut-done-card">
-          <div class="tape" aria-hidden="true"></div>
-          <div class="tut-done-icon" aria-hidden="true">🎯</div>
-          <h2 id="tutDoneTitle" class="note-title">You're a Natural!</h2>
-          <ul class="tut-tips-list">
-            <li><strong>Lead your shot:</strong> Aim slightly <em>ahead</em> of fast mosquitoes so bullet &amp; bug meet.</li>
-            <li><strong>2 bullets</strong> per mosquito (or swarm wave).</li>
-            <li><strong>Streaks earn powers:</strong> 3 hits on L1–10, 2 hits on L11+ (max 5 per type).</li>
-            <li><strong>Unlock order:</strong> ⚡ Zap → 💡 Flash (L6) → 🌀 Coil (L11) → 🧲 Aim (L16).</li>
-          </ul>
-          <button id="tutPlayNowBtn" type="button" class="ink-btn primary big full-w">Start Playing!</button>
-        </div>
-      </div>
-
-      <!-- Celebratory Streak / Reward Banner (briefly freezes action with pop animation) -->
-      <div id="rewardBanner" class="reward-banner" hidden aria-live="polite">
-        <span id="rewardBannerIcon" class="reward-banner-icon" aria-hidden="true">🔥</span>
-        <span id="rewardBannerText" class="reward-banner-text">3-HIT STREAK!</span>
-        <span id="rewardBannerSub" class="reward-banner-sub">+1 Power Earned!</span>
-      </div>
-
-      <!-- Streak Superpower Choice Picker (shown on streak when 2+ powers are unlocked) -->
-      <div id="powerChoiceBar" class="power-choice-bar" hidden role="dialog" aria-label="Choose a superpower reward">
-        <p id="powerChoiceTitle" class="power-choice-title">🔥 Streak Reward! Pick +1 Power:</p>
-        <div id="powerChoiceBtns" class="power-choice-btns"></div>
-      </div>
-
-      <!-- Power dock ordered by hierarchy: #1 Aim, #2 Coil, #3 Flash, #4 Zap (unlocks #4 -> #3 -> #2 -> #1) -->
-      <div id="powerDock" class="power-dock" hidden aria-label="Superpowers">
-        <button id="powerMagnetBtn" type="button" class="power-btn" data-power="magnet" title="#1 Odomos Homing Aim: Bullet Follows Target (Key 1)">
-          <span class="power-key">1</span>
-          <span class="power-icon" aria-hidden="true">🧲</span>
-          <span class="power-label">Aim</span>
-          <span class="power-cd">×0</span>
-        </button>
-        <button id="powerSlowBtn" type="button" class="power-btn" data-power="slow" title="#2 Good Knight Coil: Dynamic Slow-Mo (Key 2)">
-          <span class="power-key">2</span>
-          <span class="power-icon" aria-hidden="true">🌀</span>
-          <span class="power-label">Coil</span>
-          <span class="power-cd">×0</span>
-        </button>
-        <button id="powerFlashBtn" type="button" class="power-btn" data-power="flash" title="#3 Emergency Flash: Light Up Power Cut (Key 3)">
-          <span class="power-key">3</span>
-          <span class="power-icon" aria-hidden="true">💡</span>
-          <span class="power-label">Flash</span>
-          <span class="power-cd">×0</span>
-        </button>
-        <button id="powerZapBtn" type="button" class="power-btn" data-power="zap" title="#4 Electric Racket: Fast Huge Zap Blast (Key 4)">
-          <span class="power-key">4</span>
-          <span class="power-icon" aria-hidden="true">⚡</span>
-          <span class="power-label">Zap</span>
-          <span class="power-cd">×0</span>
-        </button>
-      </div>
-
-      <!-- Brief floating notice (e.g. "Default password set to 1234") -->
-      <div id="playerNotice" class="player-notice" hidden role="status" aria-live="polite"></div>
-
-      <canvas id="gameCanvas" aria-label="Goon Shooter hand-drawn mosquito game"></canvas>
-
-      <!-- Idle / Stopped / Level Complete Overlay Card -->
-      <div id="overlay" class="overlay">
-        <div class="note-card">
-          <div class="tape" aria-hidden="true"></div>
-          <h1 id="overlayTitle" class="note-title">Goon Shooter</h1>
-          <div id="starRow" class="star-row" hidden aria-label="Level rating">
-            <span class="star" data-star="1">★</span>
-            <span class="star" data-star="2">★</span>
-            <span class="star" data-star="3">★</span>
-          </div>
-          <p id="overlaySubtitle" class="note-subtitle">
-            Listen for the buzz… hit 5 mosquitoes to clear Level 1!
-          </p>
-
-          <div id="summaryStats" class="summary-stats" hidden>
-            <div class="stat-pill">
-              <span id="statHitsLabel" class="stat-k">Hits</span>
-              <span id="statHits" class="stat-v">0</span>
-            </div>
-            <div class="stat-pill">
-              <span class="stat-k">Shots</span>
-              <span id="statShots" class="stat-v">0</span>
-            </div>
-            <div class="stat-pill">
-              <span class="stat-k">Missed</span>
-              <span id="statMissed" class="stat-v">0</span>
-            </div>
-            <div class="stat-pill">
-              <span class="stat-k">Accuracy</span>
-              <span id="statAccuracy" class="stat-v">0%</span>
-            </div>
-          </div>
-
-          <p class="controls-hint">
-            <span class="hint-desktop">Hold &amp; aim on trackpad/mouse • Lift to shoot (or Space)</span>
-            <span class="hint-mobile">Tap or drag anywhere to aim &amp; shoot</span>
-          </p>
-
-          <div class="overlay-actions">
-            <button id="nextLevelBtn" type="button" class="ink-btn primary big" hidden>Next Level</button>
-            <button id="continueBtn" type="button" class="ink-btn primary big" hidden>Continue</button>
-            <button id="overlayStartBtn" type="button" class="ink-btn primary big">Start Game</button>
-            <button id="overlayLbBtn" type="button" class="ink-btn">🏆 Leaderboard</button>
-            <button id="overlayFeedbackBtn" type="button" class="ink-btn">💬 Feedback</button>
-          </div>
-          <p id="audioStatusMsg" class="audio-status" aria-live="polite"></p>
-        </div>
-      </div>
-
-      <!-- Notifications / Global Overtake History Modal -->
-      <div id="notifModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="notifModalTitle">
-        <div class="admin-panel notif-panel">
-          <div class="admin-header">
-            <h2 id="notifModalTitle" class="admin-title">🔔 Notifications</h2>
-            <div class="audio-item-actions">
-              <button id="notifClearBtn" type="button" class="ink-btn mini-btn notif-clear-btn" title="Clear notifications">Clear</button>
-              <button id="notifCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close notifications">×</button>
-            </div>
-          </div>
-          <p class="admin-desc small">Latest 7 top-3 overtake alerts for all players. Oldest clears automatically.</p>
-          <div id="notifList" class="notif-list"></div>
-        </div>
-      </div>
-
-      <!-- Player Feedback / Bug Report Modal -->
-      <div id="feedbackModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="feedbackModalTitle">
-        <div class="admin-panel feedback-panel">
-          <div class="admin-header">
-            <h2 id="feedbackModalTitle" class="admin-title">💬 Send Feedback</h2>
-            <button id="feedbackCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close feedback">×</button>
-          </div>
-
-          <form id="feedbackForm" class="feedback-form" novalidate>
-            <p class="admin-desc small">Found a bug, got a cool idea, or just want to say something? Send it straight to the admin!</p>
-            <div class="fb-cat-row" role="radiogroup" aria-label="Feedback type">
-              <button type="button" class="cat-btn fb-cat-btn active" data-cat="bug">🐞 Bug</button>
-              <button type="button" class="cat-btn fb-cat-btn" data-cat="idea">💡 Idea</button>
-              <button type="button" class="cat-btn fb-cat-btn" data-cat="message">💬 Message</button>
-              <button type="button" class="cat-btn fb-cat-btn" data-cat="report">🚩 Report</button>
-            </div>
-            <label class="field">
-              <span>Your Message</span>
-              <textarea
-                id="feedbackMessageInput"
-                class="fb-textarea"
-                rows="4"
-                maxlength="1000"
-                placeholder="Write what happened, your idea, or anything you want to tell me..."
-                required
-              ></textarea>
-              <small id="feedbackCharCount" class="fb-char-count">0 / 1000</small>
-            </label>
-            <p id="feedbackError" class="form-error" aria-live="polite"></p>
-            <button id="feedbackSendBtn" type="submit" class="ink-btn primary big full-w">Send Feedback</button>
-          </form>
-
-          <div id="feedbackSentView" class="feedback-sent-view" hidden>
-            <div class="fb-sent-icon" aria-hidden="true">✅</div>
-            <h3 class="fb-sent-title">Feedback Sent!</h3>
-            <p class="admin-desc small">Thanks for reaching out — the admin can read your message in the admin panel.</p>
-            <div id="feedbackSentPreview" class="fb-sent-preview"></div>
-            <div class="inline-row full-w">
-              <button id="feedbackAgainBtn" type="button" class="ink-btn flex-1">Send Another</button>
-              <button id="feedbackDoneBtn" type="button" class="ink-btn primary flex-1">Done</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Top-10 Leaderboard Modal -->
-      <div id="leaderboardModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="lbModalTitle">
-        <div class="admin-panel lb-panel">
-          <div class="admin-header">
-            <h2 id="lbModalTitle" class="admin-title">🏆 Top 10 Leaderboard</h2>
-            <div class="audio-item-actions">
-              <button id="lbRefreshBtn" type="button" class="ink-btn mini-btn lb-refresh-btn" title="Refresh leaderboard">↻</button>
-              <button id="lbCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close leaderboard">×</button>
-            </div>
-          </div>
-          <p class="admin-desc small lb-formula">
-            2 bullets per mosquito • Tap any player name for best game &amp; last 5 levels!
-          </p>
-          <div class="lb-table-head" aria-hidden="true">
-            <span class="lb-c-rank">#</span>
-            <span class="lb-c-name">Player</span>
-            <span class="lb-c-lvl">Lvl</span>
-            <span class="lb-c-hm">Hit/Miss</span>
-            <span class="lb-c-acc">Acc</span>
-            <span class="lb-c-score">Score</span>
-          </div>
-          <div id="lbList" class="lb-list"></div>
-          <p id="lbFooter" class="lb-footer" aria-live="polite"></p>
-        </div>
-      </div>
-
-      <!-- Detailed Player Gameplay Modal (opened by clicking any name on the Leaderboard) -->
-      <div id="playerDetailModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="pdTitle">
-        <div class="admin-panel pd-panel">
-          <div class="admin-header">
-            <div class="pd-header-left">
-              <button id="pdBackBtn" type="button" class="ink-btn mini-btn pd-back-btn" title="Back to leaderboard">←</button>
-              <h2 id="pdTitle" class="admin-title pd-title">Player Stats</h2>
-            </div>
-            <button id="pdCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close player details">×</button>
-          </div>
-          <div id="pdBody" class="pd-body">
-            <p class="admin-desc small">Loading player stats…</p>
-          </div>
-        </div>
-      </div>
-
-      <!-- Player Profile Modal (avatar upload, levels completed/left, full 30-level list) -->
-      <div id="playerProfileModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="profileModalTitle">
-        <div class="admin-panel profile-card profile-card-wide">
-          <div class="admin-header">
-            <h2 id="profileModalTitle" class="admin-title">Your Profile</h2>
-            <button id="profileCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close profile">×</button>
-          </div>
-          <div class="profile-body">
-            <div class="profile-avatar-wrap">
-              <div id="profileAvatarFrame" class="profile-avatar" aria-hidden="true">
-                <span id="profileAvatarFallback">👤</span>
-                <img id="profileAvatarImg" class="profile-avatar-img" alt="Your profile picture" hidden />
-              </div>
-              <input id="profileAvatarInput" type="file" accept="image/*" hidden />
-              <div class="profile-avatar-actions">
-                <button id="profileAvatarPickBtn" type="button" class="ink-btn mini-btn primary">Change Photo</button>
-                <button id="profileAvatarResetBtn" type="button" class="ink-btn mini-btn">Reset</button>
-                <button id="profileCustomFaceBtn" type="button" class="ink-btn mini-btn" title="Put your own custom sticker face on your in-game character">🎭 My Face</button>
-              </div>
-            </div>
-            <p id="profileNameVal" class="profile-name"></p>
-            <p id="profileRoleVal" class="profile-role"></p>
-            <div class="profile-stats-row">
-              <div class="stat-pill">
-                <span class="stat-k">Completed</span>
-                <span id="profileDoneVal" class="stat-v">0 / 30</span>
-              </div>
-              <div class="stat-pill">
-                <span class="stat-k">Left</span>
-                <span id="profileLeftVal" class="stat-v">30</span>
-              </div>
-              <div class="stat-pill">
-                <span class="stat-k">Best</span>
-                <span id="profileBestVal" class="stat-v">0</span>
-              </div>
-            </div>
-            <p id="profileProgressVal" class="profile-role"></p>
-            <div id="profileGoogleBox" class="profile-google-box" hidden>
-              <span id="profileGoogleStatus" class="profile-google-status"></span>
-              <div id="profileGoogleBtnSlot" class="profile-google-slot"></div>
-            </div>
-            <h3 class="pd-section-title">All 30 Levels &amp; Themes</h3>
-            <div id="profileLevelsList" class="profile-levels-list"></div>
-          </div>
-          <div class="profile-footer">
-            <button id="profileLogoutBtn" type="button" class="ink-btn danger full-w">Switch Player / Sign Out</button>
-            <button id="profileDeleteBtn" type="button" class="profile-delete-link">Delete My Account</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Delete My Account Warning & Confirmation Modal -->
-      <div id="deleteAccountModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="deleteAccTitle">
-        <div class="admin-panel trim-modal-card">
-          <div class="admin-header">
-            <h2 id="deleteAccTitle" class="admin-title" style="color:var(--accent-red);">⚠️ Delete Account?</h2>
-            <button id="deleteAccCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Cancel">×</button>
-          </div>
-          <p class="admin-desc small" style="margin:0 0 8px;">
-            <strong>This is permanent and cannot be undone!</strong> It will permanently delete:
-          </p>
-          <ul class="delete-warn-list">
-            <li>Your nickname &amp; login credentials</li>
-            <li>All 30-level progress, best score &amp; stars</li>
-            <li>Your profile photo &amp; custom character face</li>
-            <li>Your leaderboard rank &amp; match history</li>
-          </ul>
-          <label class="field" style="margin-top:8px;">
-            <span>Type <strong>DELETE</strong> to confirm</span>
-            <input id="deleteAccInput" type="text" autocomplete="off" placeholder="Type DELETE here" />
-          </label>
-          <p id="deleteAccError" class="form-error" aria-live="polite"></p>
-          <div class="inline-row" style="margin-top:6px;">
-            <button id="deleteAccCancelBtn" type="button" class="ink-btn flex-1">Cancel</button>
-            <button id="deleteAccConfirmBtn" type="button" class="ink-btn danger flex-1" disabled>OK — Delete</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Lightweight Audio Length Warning & Trim Dialog (Admin) -->
-      <div id="audioTrimModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="audioTrimTitle">
-        <div class="admin-panel trim-modal-card">
-          <div class="admin-header">
-            <h2 id="audioTrimTitle" class="admin-title">✂ Audio Too Long</h2>
-            <button id="audioTrimCancelBtn" type="button" class="ink-btn mini-btn" aria-label="Cancel">×</button>
-          </div>
-          <p id="audioTrimMsg" class="admin-desc small"></p>
-          <div class="trim-actions">
-            <button id="audioTrimSaveBtn" type="button" class="ink-btn primary full-w">✂ Trim &amp; Save</button>
-            <button id="audioTrimReplaceBtn" type="button" class="ink-btn full-w">📁 Replace With Shorter File</button>
-            <button id="audioTrimCancelBtn2" type="button" class="ink-btn full-w">Cancel</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Player Custom Character Face Modal (360° Rotate + Mirror — overrides admin face ONLY for you!) -->
-      <div id="playerFaceModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="playerFaceTitle">
-        <div class="admin-panel">
-          <div class="admin-header">
-            <h2 id="playerFaceTitle" class="admin-title">🎭 Customize My Face</h2>
-            <button id="pfCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close face editor">×</button>
-          </div>
-          <p class="admin-desc small">
-            Only changes <strong>your</strong> character face! Even if admin updates the default face, yours stays until you reset it.
-          </p>
-          <div class="face-editor-grid">
-            <div class="sticker-preview-wrap">
-              <canvas id="pfStickerCanvas" width="240" height="240" aria-label="Custom face preview"></canvas>
-              <p class="drag-hint">Drag photo to center face</p>
-            </div>
-            <div class="sticker-controls">
-              <input id="pfFileInput" type="file" accept="image/*" hidden />
-              <div class="inline-row">
-                <button id="pfPickBtn" type="button" class="ink-btn primary">Upload Photo</button>
-                <button id="pfMirrorBtn" type="button" class="ink-btn mini-btn" aria-pressed="false">⇆ Mirror</button>
-              </div>
-              <label class="range-field">
-                <span>Zoom <strong id="pfZoomVal">1.0×</strong></span>
-                <input id="pfZoomInput" type="range" min="0.4" max="3.5" step="0.05" value="1" />
-              </label>
-              <label class="range-field">
-                <span>Rotate <strong id="pfRotVal">0°</strong></span>
-                <input id="pfRotInput" type="range" min="0" max="360" step="1" value="0" />
-              </label>
-              <label class="range-field">
-                <span>Shape</span>
-                <select id="pfShapeSelect">
-                  <option value="oval">Face Oval (Sticker)</option>
-                  <option value="circle">Circle</option>
-                  <option value="squircle">Rounded Square</option>
-                  <option value="none">Square / Full</option>
-                </select>
-              </label>
-              <label class="range-field">
-                <span>Outline <strong id="pfBorderVal">7px</strong></span>
-                <input id="pfBorderInput" type="range" min="0" max="14" step="1" value="7" />
-              </label>
-              <label class="range-field">
-                <span>In-Game Size <strong id="pfScaleVal">1.05×</strong></span>
-                <input id="pfScaleInput" type="range" min="0.7" max="1.6" step="0.05" value="1.05" />
-              </label>
-            </div>
-          </div>
-          <p id="pfFeedback" class="admin-feedback" aria-live="polite"></p>
-          <div class="inline-row">
-            <button id="pfSaveBtn" type="button" class="ink-btn primary flex-1">Save My Face</button>
-            <button id="pfResetBtn" type="button" class="ink-btn danger">Reset to Default</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Unified Player Login / Auto-Signup Modal (shown when not logged in) -->
-      <div id="playerLoginModal" class="admin-backdrop player-login-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="playerLoginTitle">
-        <div class="admin-panel player-login-card">
-          <div class="tape" aria-hidden="true"></div>
-          <h2 id="playerLoginTitle" class="note-title login-title">Enter Your Nickname</h2>
-          <p class="admin-desc login-desc">
-            New nickname? You'll be signed up automatically! Returning? Just log right back in.
-          </p>
-          <div id="playGoogleWrap" class="play-google-wrap" hidden>
-            <div id="playGoogleBtnSlot" class="profile-google-slot"></div>
-            <div class="g-or-divider">or use a nickname</div>
-          </div>
-          <form id="playerLoginForm" class="login-view" novalidate>
-            <label class="field">
-              <span>Nickname <strong class="req">*</strong></span>
-              <div class="nick-input-wrap">
-                <input
-                  id="playerNicknameInput"
-                  type="text"
-                  maxlength="32"
-                  autocomplete="username"
-                  spellcheck="false"
-                  autocapitalize="none"
-                  autocorrect="off"
-                  placeholder="3–10 chars (e.g. 3AM_Shot)"
-                  required
-                />
-                <div class="nick-tools">
-                  <span id="playNickCounter" class="nick-counter" aria-live="off">0/10</span>
-                  <button type="button" id="playNickShuffle" class="nick-dice-btn" title="Roll a random available username" aria-label="Roll random username">🎲</button>
-                </div>
-              </div>
-              <small id="playNickStatus" class="nick-status" aria-live="polite"></small>
-            </label>
-            <label class="field">
-              <span>Password <span class="opt-tag">(optional)</span></span>
-              <input
-                id="playerPasswordInput"
-                type="password"
-                autocomplete="current-password"
-                placeholder="Leave blank to use 1234"
-              />
-              <small class="pw-hint">No password? We'll use <strong>1234</strong> as your password.</small>
-            </label>
-            <p id="playerLoginError" class="form-error" aria-live="polite"></p>
-            <button id="playerLoginSubmitBtn" type="submit" class="ink-btn primary big full-w">Play Goon Shooter</button>
-          </form>
-          <div id="playGoogleSetup" class="play-google-setup" hidden>
-            <p id="playGoogleEmail" class="g-email-badge"></p>
-            <div class="g-setup-tabs">
-              <button type="button" id="playGTabCreate" class="g-setup-tab active">New Player</button>
-              <button type="button" id="playGTabLink" class="g-setup-tab">Have a Nickname?</button>
-            </div>
-            <form id="playGCreateForm" class="login-view" novalidate>
-              <label class="field">
-                <span>Pick Your Username <strong class="req">*</strong></span>
-                <div class="nick-input-wrap">
-                  <input id="playGNewNick" type="text" maxlength="10" autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off" placeholder="e.g. 3AM_Shot" required />
-                  <div class="nick-tools">
-                    <span id="playGNewNickCounter" class="nick-counter" aria-live="off">0/10</span>
-                    <button type="button" id="playGNewNickShuffle" class="nick-dice-btn" title="Roll a random available username" aria-label="Roll random username">🎲</button>
-                  </div>
-                </div>
-                <small id="playGNewNickStatus" class="nick-status" aria-live="polite">3–10 chars: letters, numbers, and _</small>
-              </label>
-              <p id="playGCreateErr" class="form-error" aria-live="polite"></p>
-              <button type="submit" class="ink-btn primary big full-w">Create Account &amp; Play</button>
-            </form>
-            <form id="playGLinkForm" class="login-view" hidden novalidate>
-              <label class="field">
-                <span>Existing Nickname <strong class="req">*</strong></span>
-                <input id="playGLinkNick" type="text" maxlength="32" placeholder="Your current nickname" required />
-              </label>
-              <label class="field">
-                <span>Existing Password</span>
-                <input id="playGLinkPass" type="password" placeholder="Leave blank if 1234" />
-              </label>
-              <p id="playGLinkErr" class="form-error" aria-live="polite"></p>
-              <button type="submit" class="ink-btn primary big full-w">Link Google &amp; Continue</button>
-            </form>
-            <button type="button" id="playGBackBtn" class="ink-btn mini-btn full-w" style="margin-top:8px;">← Back</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Admin Login & Dashboard Modal -->
-      <div id="adminModal" class="admin-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="adminModalTitle">
-        <div class="admin-panel">
-          <div class="admin-header">
-            <h2 id="adminModalTitle" class="admin-title">Admin Panel</h2>
-            <button id="adminCloseBtn" type="button" class="ink-btn mini-btn" aria-label="Close admin panel">×</button>
-          </div>
-          <p id="staticModeBanner" class="static-mode-banner" hidden>
-            Local browser mode (static host like Vercel): admin changes, scores &amp; uploads save in this browser.
-          </p>
-
-          <!-- Login View -->
-          <form id="loginForm" class="admin-body login-view">
-            <p class="admin-desc">Sign in to edit level targets, replace audio clips, or swap the stickman's face with a sticker cutout.</p>
-            <label class="field">
-              <span>Username</span>
-              <input id="loginUsername" type="text" autocomplete="username" value="admin" required />
-            </label>
-            <label class="field">
-              <span>Password</span>
-              <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Enter password" required />
-            </label>
-            <label class="field">
-              <span>2FA Code <span class="opt-tag">(if enabled)</span></span>
-              <input id="loginTotp" type="text" inputmode="numeric" maxlength="8" autocomplete="one-time-code" placeholder="6-digit code" />
-            </label>
-            <p id="loginError" class="form-error" aria-live="polite"></p>
-            <button type="submit" class="ink-btn primary big full-w">Sign In</button>
-          </form>
-
-          <!-- Authenticated Dashboard View -->
-          <div id="adminDashboard" class="admin-dashboard" hidden>
-            <nav class="admin-tabs" role="tablist">
-              <button type="button" class="tab-btn active" data-tab="levels" role="tab">Levels</button>
-              <button type="button" class="tab-btn" data-tab="audio" role="tab">Audio</button>
-              <button type="button" class="tab-btn" data-tab="face" role="tab">Face Sticker</button>
-              <button type="button" class="tab-btn" data-tab="users" role="tab">Users</button>
-              <button type="button" class="tab-btn" data-tab="feedback" role="tab">
-                Feedback <span id="adminFbCountBadge" class="tab-count-badge" hidden>0</span>
-              </button>
-              <button type="button" class="tab-btn" data-tab="notify" role="tab">Notify</button>
-              <button type="button" class="tab-btn" data-tab="cheats" role="tab">Cheats</button>
-              <button type="button" class="tab-btn" data-tab="account" role="tab">Account</button>
-            </nav>
-
-            <!-- Tab: Levels -->
-            <section id="tabLevels" class="tab-pane active">
-              <p class="admin-desc small">All 30 handcrafted levels are built in (6 themes &amp; 6 bosses). Adjust hit targets below if you want to rebalance any level.</p>
-              <div id="levelsList" class="levels-list"></div>
-              <button id="saveLevelsBtn" type="button" class="ink-btn primary full-w">Save Level Targets</button>
-            </section>
-
-            <!-- Tab: Audio -->
-            <section id="tabAudio" class="tab-pane" hidden>
-              <div class="audio-region-bar">
-                <label class="audio-region-label" for="adminAudioRegionSelect">📍 Region Pack:</label>
-                <select id="adminAudioRegionSelect" class="audio-region-select">
-                  <option value="default">Default (All Players)</option>
-                  <option value="KL">Kerala (KL)</option>
-                  <option value="TN">Tamil Nadu (TN)</option>
-                  <option value="KA">Karnataka (KA)</option>
-                  <option value="MH">Maharashtra (MH)</option>
-                  <option value="AP">Andhra Pradesh (AP)</option>
-                  <option value="TS">Telangana (TS)</option>
-                  <option value="DL">Delhi (DL)</option>
-                  <option value="GA">Goa (GA)</option>
-                </select>
-                <button id="adminAudioDeleteRegionBtn" type="button" class="ink-btn mini-btn danger" hidden title="Delete this region pack and all its audio files">🗑 Delete Pack</button>
-              </div>
-              <div class="audio-ip-bar">
-                <input id="adminAudioIpInput" type="text" class="users-search audio-ip-input" placeholder="Enter any IP address (e.g. 103.21.244.0) to find its state..." maxlength="64" />
-                <button id="adminAudioIpLookupBtn" type="button" class="ink-btn primary mini-btn">🔍 Find Region</button>
-              </div>
-              <p id="audioRegionHint" class="admin-desc small audio-region-hint">
-                Editing: <strong>Default (All Players)</strong> — used for any state/region without custom clips.
-              </p>
-              <div class="audio-cat-bar">
-                <button type="button" class="cat-btn active" data-cat="buzz">Buzz</button>
-                <button type="button" class="cat-btn" data-cat="hit">Hit</button>
-                <button type="button" class="cat-btn" data-cat="miss">Miss Streak</button>
-                <button type="button" class="cat-btn" data-cat="shoot">Shoot</button>
-              </div>
-              <p id="audioCatHint" class="admin-desc small">
-                buzz1.mp3 always plays first at game start with exact timing sync.
-              </p>
-              <div class="upload-row">
-                <input id="adminAudioFile" type="file" accept="audio/*" multiple hidden />
-                <button id="adminAudioUploadBtn" type="button" class="ink-btn primary">+ Upload Audio</button>
-              </div>
-              <div id="adminAudioList" class="audio-list"></div>
-              <audio id="adminAudioPreview" preload="none"></audio>
-            </section>
-
-            <!-- Tab: Face Sticker Cutout Editor -->
-            <section id="tabFace" class="tab-pane" hidden>
-              <p class="admin-desc small">
-                Upload a photo, position the face, and cut it out like a WhatsApp sticker with a crisp white outline.
-              </p>
-              <div class="face-editor-grid">
-                <div class="sticker-preview-wrap">
-                  <canvas id="stickerCanvas" width="260" height="260" aria-label="Face sticker cutout editor"></canvas>
-                  <p class="drag-hint">Drag photo to center face</p>
-                </div>
-
-                <div class="sticker-controls">
-                  <input id="faceFileInput" type="file" accept="image/*" hidden />
-                  <div class="inline-row">
-                    <button id="facePickBtn" type="button" class="ink-btn primary">Upload Photo</button>
-                    <button id="faceAutoCutBtn" type="button" class="ink-btn" title="Remove uniform edge background">Magic Cutout</button>
-                  </div>
-
-                  <label class="range-field">
-                    <span>Zoom <strong id="faceZoomVal">1.0×</strong></span>
-                    <input id="faceZoomInput" type="range" min="0.4" max="3.5" step="0.05" value="1" />
-                  </label>
-                  <label class="range-field">
-                    <span>Rotate <strong id="faceRotVal">0°</strong></span>
-                    <input id="faceRotInput" type="range" min="0" max="360" step="1" value="0" />
-                  </label>
-                  <div class="inline-row">
-                    <button id="faceMirrorBtn" type="button" class="ink-btn mini-btn" aria-pressed="false" title="Flip face horizontally">⇆ Mirror Face</button>
-                  </div>
-                  <label class="range-field">
-                    <span>Cutout Shape</span>
-                    <select id="faceShapeSelect">
-                      <option value="oval">Face Oval (Sticker)</option>
-                      <option value="circle">Circle</option>
-                      <option value="squircle">Rounded Square</option>
-                      <option value="none">Full Cutout Only</option>
-                    </select>
-                  </label>
-                  <label class="range-field">
-                    <span>BG Cut Tolerance <strong id="bgTolVal">0</strong></span>
-                    <input id="bgTolInput" type="range" min="0" max="110" step="2" value="0" />
-                  </label>
-                  <label class="range-field">
-                    <span>Sticker Outline <strong id="borderVal">8px</strong></span>
-                    <input id="borderInput" type="range" min="0" max="16" step="1" value="8" />
-                  </label>
-                  <label class="range-field">
-                    <span>In-Game Size <strong id="gameFaceScaleVal">1.05×</strong></span>
-                    <input id="gameFaceScaleInput" type="range" min="0.7" max="1.6" step="0.05" value="1.05" />
-                  </label>
-                </div>
-              </div>
-
-              <div class="inline-row">
-                <button id="saveFaceBtn" type="button" class="ink-btn primary flex-1">Save Face Sticker</button>
-                <button id="resetFaceBtn" type="button" class="ink-btn danger">Reset Face</button>
-              </div>
-            </section>
-
-            <!-- Tab: Users / Activity -->
-            <section id="tabUsers" class="tab-pane" hidden>
-              <div class="users-summary">
-                <div class="stat-pill">
-                  <span class="stat-k">Users</span>
-                  <span id="usersTotalVal" class="stat-v">0</span>
-                </div>
-                <div class="stat-pill">
-                  <span class="stat-k">Plays Today</span>
-                  <span id="usersPlaysTodayVal" class="stat-v">0</span>
-                </div>
-                <div class="stat-pill">
-                  <span class="stat-k">Levels Done</span>
-                  <span id="usersLevelsDoneVal" class="stat-v">0</span>
-                </div>
-              </div>
-              <div class="users-toolbar">
-                <input id="usersSearchInput" type="search" class="users-search" placeholder="Search nickname, city, state, country..." />
-                <div class="users-controls-row">
-                  <select id="usersSortSelect" class="users-select" aria-label="Sort users">
-                    <optgroup label="Activity &amp; Time">
-                      <option value="lastLoginDesc">Last Login (Newest)</option>
-                      <option value="lastLoginAsc">Last Login (Oldest)</option>
-                      <option value="lastPlayedDesc">Last Played (Newest)</option>
-                      <option value="lastPlayedAsc">Last Played (Oldest)</option>
-                      <option value="createdDesc">Newest Players</option>
-                      <option value="createdAsc">Oldest Players</option>
-                    </optgroup>
-                    <optgroup label="Progress &amp; Skill">
-                      <option value="levelDesc">Level (High → Low)</option>
-                      <option value="levelAsc">Level (Low → High)</option>
-                      <option value="completedDesc">Levels Completed (Most)</option>
-                      <option value="scoreDesc">Best Score (High → Low)</option>
-                      <option value="scoreAsc">Best Score (Low → High)</option>
-                      <option value="starsDesc">Stars (Most)</option>
-                      <option value="accuracyDesc">Accuracy (Highest)</option>
-                      <option value="playsDesc">Total Plays (Most)</option>
-                      <option value="playsTodayDesc">Plays Today (Most)</option>
-                      <option value="loginsDesc">Logins (Most)</option>
-                    </optgroup>
-                    <optgroup label="Location &amp; Name">
-                      <option value="countryAsc">Country (A → Z)</option>
-                      <option value="regionAsc">State / Region (A → Z)</option>
-                      <option value="cityAsc">City (A → Z)</option>
-                      <option value="nameAsc">Nickname (A → Z)</option>
-                      <option value="nameDesc">Nickname (Z → A)</option>
-                    </optgroup>
-                  </select>
-                  <button id="usersFiltersToggleBtn" type="button" class="ink-btn users-filter-btn" aria-expanded="false" aria-controls="usersFilterPanel">⚙ Filters</button>
-                  <button id="usersRefreshBtn" type="button" class="ink-btn">↻ Refresh</button>
-                </div>
-              </div>
-              <div id="usersFilterPanel" class="users-filter-panel" hidden>
-                <div class="users-filter-section">
-                  <div class="users-filter-head">
-                    <span class="users-filter-label">Time Range</span>
-                    <select id="usersTimeFieldSelect" class="users-select compact" aria-label="Time field">
-                      <option value="lastPlayedAt">Last Played</option>
-                      <option value="lastLoginAt">Last Login</option>
-                      <option value="createdAt">Joined Date</option>
-                    </select>
-                  </div>
-                  <div class="users-preset-row" role="group" aria-label="Quick time presets">
-                    <button type="button" class="users-preset-btn active" data-preset="any">Any</button>
-                    <button type="button" class="users-preset-btn" data-preset="today">Today</button>
-                    <button type="button" class="users-preset-btn" data-preset="24h">24h</button>
-                    <button type="button" class="users-preset-btn" data-preset="7d">7 Days</button>
-                    <button type="button" class="users-preset-btn" data-preset="30d">30 Days</button>
-                  </div>
-                  <div class="users-filter-grid">
-                    <label class="users-field">
-                      <span>From</span>
-                      <input id="usersTimeFromInput" type="datetime-local" class="users-input" />
-                    </label>
-                    <label class="users-field">
-                      <span>To</span>
-                      <input id="usersTimeToInput" type="datetime-local" class="users-input" />
-                    </label>
-                  </div>
-                </div>
-                <div class="users-filter-section">
-                  <span class="users-filter-label">Location</span>
-                  <div class="users-filter-grid cols-3">
-                    <label class="users-field">
-                      <span>Country</span>
-                      <select id="usersCountryFilter" class="users-select compact"><option value="">All Countries</option></select>
-                    </label>
-                    <label class="users-field">
-                      <span>State / Region</span>
-                      <select id="usersRegionFilter" class="users-select compact"><option value="">All States</option></select>
-                    </label>
-                    <label class="users-field">
-                      <span>City</span>
-                      <select id="usersCityFilter" class="users-select compact"><option value="">All Cities</option></select>
-                    </label>
-                  </div>
-                </div>
-                <div class="users-filter-section">
-                  <span class="users-filter-label">Level &amp; Account</span>
-                  <div class="users-filter-grid cols-3">
-                    <label class="users-field">
-                      <span>Min Level</span>
-                      <input id="usersMinLevelInput" type="number" min="0" max="999" inputmode="numeric" class="users-input" placeholder="0" />
-                    </label>
-                    <label class="users-field">
-                      <span>Max Level</span>
-                      <input id="usersMaxLevelInput" type="number" min="0" max="999" inputmode="numeric" class="users-input" placeholder="Any" />
-                    </label>
-                    <label class="users-field">
-                      <span>Status</span>
-                      <select id="usersAccountFilter" class="users-select compact">
-                        <option value="all">All Users</option>
-                        <option value="activeToday">Active Today</option>
-                        <option value="neverPlayed">Never Played</option>
-                        <option value="google">Google Linked</option>
-                        <option value="passwordOnly">Password Only</option>
-                        <option value="hasAvatar">Has Avatar</option>
-                        <option value="hasFace">Has Custom Face</option>
-                        <option value="hasLocation">Has Location</option>
-                        <option value="playersOnly">Players Only</option>
-                        <option value="adminsOnly">Admins Only</option>
-                      </select>
-                    </label>
-                  </div>
-                </div>
-                <div class="users-filter-actions">
-                  <button id="usersResetFiltersBtn" type="button" class="ink-btn mini-btn">↺ Reset Filters</button>
-                </div>
-              </div>
-              <div class="users-result-bar">
-                <span id="usersResultCount" class="users-result-count">Showing 0 users</span>
-                <span id="usersActiveSortTag" class="users-sort-tag"></span>
-              </div>
-              <div id="usersList" class="users-list"></div>
-            </section>
-
-            <!-- Tab: Player Feedback & Bug Reports -->
-            <section id="tabFeedback" class="tab-pane" hidden>
-              <div class="inline-row">
-                <p class="admin-desc small flex-1" style="margin:0;">
-                  Messages &amp; bug reports sent by players (<strong id="adminFbTotalVal">0</strong>).
-                </p>
-                <button id="adminFbRefreshBtn" type="button" class="ink-btn">↻ Refresh</button>
-              </div>
-              <div id="adminFbList" class="users-list"></div>
-            </section>
-
-            <!-- Tab: Admin-Only Custom Notifications / Announcements -->
-            <section id="tabNotify" class="tab-pane" hidden>
-              <p class="admin-desc small">
-                Send to <strong>everyone</strong>, or type <strong>@playername</strong> (like WhatsApp/Instagram) to send a <strong>private alert</strong> only to that player!
-              </p>
-              <form id="adminNotifyForm" class="feedback-form" novalidate>
-                <div class="mention-field-wrap">
-                  <label class="field">
-                    <span>Announcement / Private Message</span>
-                    <textarea
-                      id="adminNotifyInput"
-                      class="fb-textarea"
-                      rows="3"
-                      maxlength="280"
-                      placeholder="Type @ to pick a player, or write for everyone..."
-                      required
-                    ></textarea>
-                    <small id="adminNotifyCount" class="fb-char-count">0 / 280</small>
-                  </label>
-                  <div id="adminMentionMenu" class="mention-menu" role="listbox" aria-label="Mention a player" hidden></div>
-                </div>
-                <div id="adminNotifyTargetBar" class="notify-target-bar">📢 Sending to: Everyone (all players)</div>
-                <button id="adminNotifySendBtn" type="submit" class="ink-btn primary full-w">📢 Send Notification to All Players</button>
-              </form>
-              <hr class="soft-hr" />
-              <div class="inline-row">
-                <p class="admin-desc small flex-1" style="margin:0;">Active notifications (public max 7 + private @DMs):</p>
-                <button id="adminNotifyRefreshBtn" type="button" class="ink-btn">↻ Refresh</button>
-              </div>
-              <div id="adminNotifyList" class="users-list"></div>
-            </section>
-
-            <!-- Tab: Admin-Only Cheat Codes (admin is hidden from leaderboard) -->
-            <section id="tabCheats" class="tab-pane" hidden>
-              <p class="admin-desc small">
-                Admin testing tools — admin is hidden from the leaderboard, so testing won't affect player rankings.
-              </p>
-              <div class="inline-row">
-                <input id="cheatCodeInput" type="text" class="users-search" placeholder="Code: LVL 5, BOSS, CUT, WIN, AMMO, GOD, POWERS, SLOW, THEME 3" />
-                <button id="cheatRunBtn" type="button" class="ink-btn primary">Run</button>
-              </div>
-              <div class="cheat-jump-row">
-                <label class="compact-field flex-1">
-                  <span>Jump to Level (1–30)</span>
-                  <input id="cheatLevelInput" type="number" min="1" max="30" value="5" />
-                </label>
-                <button id="cheatJumpBtn" type="button" class="ink-btn primary">Go</button>
-                <button id="cheatBossBtn" type="button" class="ink-btn">👑 Boss</button>
-                <button id="cheatWinBtn" type="button" class="ink-btn">★ Win</button>
-              </div>
-              <div class="cheat-grid">
-                <button id="cheatCutBtn" type="button" class="ink-btn cheat-toggle" data-cheat="CUT">⚡ Power Cut</button>
-                <button id="cheatAmmoBtn" type="button" class="ink-btn cheat-toggle" data-cheat="AMMO">∞ Ammo</button>
-                <button id="cheatGodBtn" type="button" class="ink-btn cheat-toggle" data-cheat="GOD">🛡 God Mode</button>
-                <button id="cheatSlowBtn" type="button" class="ink-btn cheat-toggle" data-cheat="SLOW">🌀 Slow-Mo</button>
-                <button id="cheatInfPowersBtn" type="button" class="ink-btn cheat-toggle" data-cheat="POWERS">∞ Powers</button>
-              </div>
-              <div class="cheat-theme-row">
-                <span class="cheat-lbl">Preview Theme:</span>
-                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="0">Auto</button>
-                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="1">1</button>
-                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="2">2</button>
-                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="3">3</button>
-                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="4">4</button>
-                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="5">5</button>
-                <button type="button" class="ink-btn mini-btn cheat-theme-btn" data-theme="6">6</button>
-              </div>
-            </section>
-
-            <!-- Tab: Account -->
-            <section id="tabAccount" class="tab-pane" hidden>
-              <form id="passwordForm" class="account-form">
-                <label class="field">
-                  <span>Current Password</span>
-                  <input id="currentPwInput" type="password" autocomplete="current-password" required />
-                </label>
-                <label class="field">
-                  <span>New Password (min 6 chars)</span>
-                  <input id="newPwInput" type="password" autocomplete="new-password" minlength="6" required />
-                </label>
-                <button type="submit" class="ink-btn primary full-w">Update Password</button>
-              </form>
-              <hr class="soft-hr" />
-              <div class="backup-box">
-                <div class="backup-head">
-                  <strong>Backup &amp; Restore</strong>
-                  <div class="backup-quick-links">
-                    <button id="backupSelectAllBtn" type="button" class="link-btn">Select All</button>
-                    <button id="backupSelectNoneBtn" type="button" class="link-btn">None</button>
-                  </div>
-                </div>
-                <div class="backup-checks" role="group" aria-label="Select data to export or import">
-                  <label class="backup-chk"><input type="checkbox" value="users" checked /> Users &amp; Progress</label>
-                  <label class="backup-chk"><input type="checkbox" value="config" checked /> Config &amp; Levels</label>
-                  <label class="backup-chk"><input type="checkbox" value="siteContent" checked /> Content Editor Text</label>
-                  <label class="backup-chk"><input type="checkbox" value="siteMedia" checked /> Logo &amp; Site Images</label>
-                  <label class="backup-chk"><input type="checkbox" value="audio" checked /> Custom Audio Clips</label>
-                  <label class="backup-chk"><input type="checkbox" value="feedbacks" checked /> Feedbacks</label>
-                  <label class="backup-chk"><input type="checkbox" value="notifications" checked /> Notifications</label>
-                  <label class="backup-chk"><input type="checkbox" value="audit" checked /> Audit Log</label>
-                </div>
-                <div class="inline-row">
-                  <button id="exportBackupBtn" type="button" class="ink-btn flex-1">⬇ Export Selected JSON</button>
-                  <input id="importBackupFile" type="file" accept="application/json,.json" hidden />
-                  <button id="importBackupBtn" type="button" class="ink-btn flex-1">⬆ Import &amp; Merge</button>
-                </div>
-                <div id="importPreviewBox" class="backup-import-preview" hidden>
-                  <p id="importPreviewTitle" class="admin-desc small" style="margin:0 0 6px;font-weight:800;"></p>
-                  <div id="importPreviewChecks" class="backup-checks"></div>
-                  <div class="inline-row" style="margin-top:6px;">
-                    <button id="importConfirmBtn" type="button" class="ink-btn primary-ink flex-1">Confirm Merge</button>
-                    <button id="importCancelBtn" type="button" class="ink-btn">Cancel</button>
-                  </div>
-                </div>
-                <p class="admin-desc small" style="margin:4px 0 0;">
-                  Generated live when you click Export. Import lets you pick which sections from the file to merge without deleting existing players.
-                </p>
-              </div>
-              <hr class="soft-hr" />
-              <div class="security-box">
-                <p id="admin2faStatus" class="admin-desc small" style="margin:0 0 6px;">Checking 2FA status…</p>
-                <button id="admin2faSetupBtn" type="button" class="ink-btn primary mini-btn" hidden>🔐 Setup 2FA (Authenticator App)</button>
-                <div id="admin2faBox" class="tfa-setup-box" hidden>
-                  <p class="admin-desc small" style="margin:6px 0 4px;">Add this key to Google Authenticator / Apple Passwords:</p>
-                  <code id="admin2faSecretVal" class="tfa-secret-code"></code>
-                  <div class="inline-row" style="margin-top:6px;flex-wrap:wrap;">
-                    <button id="admin2faCopyBtn" type="button" class="ink-btn mini-btn flex-1">📋 Copy Key</button>
-                    <a id="admin2faOpenLink" class="ink-btn mini-btn flex-1" href="#" style="text-decoration:none;">📲 Open App</a>
-                  </div>
-                  <div class="inline-row" style="margin-top:6px;">
-                    <input id="admin2faCodeInput" type="text" inputmode="numeric" maxlength="8" class="users-search" placeholder="Enter 6-digit code" />
-                    <button id="admin2faEnableBtn" type="button" class="ink-btn primary">Enable</button>
-                  </div>
-                </div>
-                <div id="admin2faDisableWrap" class="tfa-disable-wrap" hidden>
-                  <div class="inline-row" style="margin-top:6px;flex-wrap:wrap;">
-                    <input id="admin2faDisablePw" type="password" class="users-search" placeholder="Password" />
-                    <input id="admin2faDisableCode" type="text" inputmode="numeric" maxlength="8" class="users-search" placeholder="6-digit code" />
-                    <button id="admin2faDisableBtn" type="button" class="ink-btn danger mini-btn">Disable 2FA</button>
-                  </div>
-                </div>
-              </div>
-              <hr class="soft-hr" />
-              <p class="admin-desc small" style="margin:0 0 4px;"><strong>Recent Admin Audit Log</strong></p>
-              <div id="adminAuditList" class="audit-list"></div>
-              <hr class="soft-hr" />
-              <a href="/content-editor" class="ink-btn primary full-w" style="text-decoration:none;">📝 Open Site Content Editor →</a>
-              <p class="admin-desc small" style="margin:4px 0 0;">
-                Edit Home, How to Play, Privacy Policy &amp; Terms of Use in a dedicated admin page.
-              </p>
-              <hr class="soft-hr" />
-              <button id="logoutBtn" type="button" class="ink-btn danger full-w">🔒 Lock Admin Session</button>
-            </section>
-
-            <p id="adminFeedback" class="admin-feedback" aria-live="polite"></p>
-          </div>
-        </div>
-      </div>
-    </main>
-  </div>
-
-  <script src="/site-content-loader.js?v=10"></script>
-  <script src="api-client.js?v=6"></script>
-  <script src="username-helper.js?v=1"></script>
-  <script src="audio.js?v=3"></script>
-  <script src="game-levels.js?v=2"></script>
-  <script src="game.js?v=15"></script>
-  <script>
-    if ("serviceWorker" in navigator) {
-      window.addEventListener("load", () => {
-        navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
-      });
+  <link rel="stylesheet" href="/pages.css?v=9" />
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "VideoGame",
+      "name": "Goon Shooter",
+      "alternateName": ["GoonShooter", "Goon Shooter Game"],
+      "description": "Free browser-based hand-drawn nighttime mosquito shooter game with 30 Kerala-themed levels, boss fights, superpowers, and a global leaderboard.",
+      "url": "https://goonshooter.vercel.app/",
+      "genre": ["Arcade", "Shooter", "Casual"],
+      "gamePlatform": ["Web Browser", "Mobile Web", "Desktop Web"],
+      "operatingSystem": "Any",
+      "applicationCategory": "Game",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "INR" }
     }
   </script>
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "What is Goon Shooter?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Goon Shooter is a free, fast-paced, hand-drawn nighttime mosquito shooter web game inspired by late-night hostel and bedroom life in Kerala, featuring 30 levels, bosses, superpowers, and a live global leaderboard." }
+        },
+        {
+          "@type": "Question",
+          "name": "Is Goon Shooter free to play on mobile and laptop?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes! Goon Shooter runs completely free in your browser on Android, iPhone, Windows, and Mac with zero downloads required. You can also add it to your Home Screen." }
+        },
+        {
+          "@type": "Question",
+          "name": "How do I hit fast mosquitoes in Goon Shooter?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Lead your shot slightly ahead of the mosquito's flight path instead of aiming directly on it. You get 2 bullets per mosquito, and hit streaks unlock Zap, Flash, Coil, and homing Aim superpowers." }
+        }
+      ]
+    }
+  </script>
+</head>
+<body data-content-page="home">
+  <header class="pg-nav">
+    <div class="pg-nav-inner">
+      <a class="pg-brand" href="/">
+        <img src="/icons/logo.png" alt="Goon Shooter logo" width="36" height="36" />
+        <span>Goon Shooter</span>
+      </a>
+      <nav class="pg-links" aria-label="Main navigation">
+        <a href="/leaderboard" class="hide-sm">Ranks</a>
+        <a href="/how-to-play" class="hide-sm">Guide</a>
+        <a href="/login" class="hide-sm">Login</a>
+        <a href="/play" class="pg-btn primary nav-cta">▶ Play Now</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="pg-wrap">
+    <section class="pg-hero">
+      <div>
+        <span id="homeHeroBadge" class="pg-badge">🔞 18+ Free Browser Game • Headphones Strongly Advised</span>
+        <h1 id="homeHeroTitle" class="pg-h1">No Protection. No Mercy. Just Shoot Your Shots And Never Regret.</h1>
+        <p id="homeHeroLead" class="pg-lead">
+          Some like it fast. Others take their time. Everyone wants a long streak. You planned an early night; three hours later, you're under the blanket, sweating, making noises, chasing your personal best. Mosquitoes drop. Tissues appear. Somebody's getting wiped out.
+        </p>
+        <div class="pg-cta-row">
+          <a id="homeCtaPrimary" href="/play" class="pg-btn primary big">▶ Start Your Session</a>
+          <a id="homeCtaSecondary" href="/leaderboard" class="pg-btn big">🏆 See Who Came First</a>
+        </div>
+      </div>
+
+      <div class="pg-note-card pg-hero-art">
+        <div class="pg-tape" aria-hidden="true"></div>
+        <img id="homeHeroArtImg" src="/icons/icon-512.png" alt="Goon Shooter game artwork" width="170" height="170" />
+        <h2 id="homeHeroCardTitle">Finishes in 2 Seconds</h2>
+        <p id="homeHeroCardDesc" style="margin:0;color:var(--ink-soft);font-size:0.9rem;font-weight:700;">
+          See how long you last, no email needed — pick a sneaky nickname (or use Google) and prove you have the best hand control on the Leaderboard.
+        </p>
+        <div class="pg-stats-strip">
+          <div class="pg-stat"><strong>30</strong><span>Levels</span></div>
+          <div class="pg-stat"><strong>6</strong><span>Themes</span></div>
+          <div class="pg-stat"><strong>4</strong><span>Powers</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="pg-section" aria-labelledby="liveTopHeading">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+        <h2 id="liveTopHeading" class="pg-section-title" style="margin:0;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;">👑 Top 3 Night Shooters</h2>
+        <a href="/leaderboard" style="font-weight:800;font-size:0.9rem;">View full Top 50 →</a>
+      </div>
+      <div id="homePodium" class="pg-podium">
+        <div class="pg-pod-item rank-1"><span class="pg-pod-name">👑 Loading #1…</span><span class="pg-pod-meta">King Sniper</span></div>
+        <div class="pg-pod-item rank-2"><span class="pg-pod-name">🥈 Loading #2…</span><span class="pg-pod-meta">Silver Swatter</span></div>
+        <div class="pg-pod-item rank-3"><span class="pg-pod-name">🥉 Loading #3…</span><span class="pg-pod-meta">Bronze Clapper</span></div>
+      </div>
+    </section>
+
+    <section class="pg-section">
+      <h2 id="homeFeaturesHeading" class="pg-section-title">Why Nobody Leaves Their Room Anymore</h2>
+      <div id="homeFeaturesGrid" class="pg-grid-3">
+        <article class="pg-feat-card">
+          <span class="pg-feat-icon" aria-hidden="true">🛌</span>
+          <h3>6 Steamy Late-Night Rooms</h3>
+          <p>From Hostel Beds to KSEB Power Cuts where nobody can see what your hand is doing — 30 levels plus 6 boss fights that won't go down easy.</p>
+        </article>
+        <article class="pg-feat-card">
+          <span class="pg-feat-icon" aria-hidden="true">💦</span>
+          <h3>Pure Aim. Zero Guns.</h3>
+          <p>Forget rifles. One well-timed upward shot is all it takes — plus <strong>Zap</strong>, <strong>Flash</strong>, <strong>Coil</strong> slow-mo, and Homing <strong>Aim</strong> when you need help finishing.</p>
+        </article>
+        <article class="pg-feat-card">
+          <span class="pg-feat-icon" aria-hidden="true">🎧</span>
+          <h3>Audio That Ruins Reputations</h3>
+          <p>Meme sounds on arrival, wildly questionable reactions on every hit, custom player faces, and Top-3 crowns for the fastest hands in Kerala.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="pg-section">
+      <h2 id="homeStepsHeading" class="pg-section-title">How to Make a Perfect Shot</h2>
+      <div id="homeStepsGrid" class="pg-grid-3">
+        <div class="pg-feat-card">
+          <span class="pg-feat-icon" aria-hidden="true">1️⃣</span>
+          <h3>Wait for the Right Moment</h3>
+          <p>Don't blow your shot early — aim slightly <em>ahead</em> of the buzz so your release lands right on target. You only get 2 shots per round, champ.</p>
+        </div>
+        <div class="pg-feat-card">
+          <span class="pg-feat-icon" aria-hidden="true">2️⃣</span>
+          <h3>Keep the Rhythm Going</h3>
+          <p>Hit back-to-back streaks (3 in a row on Levels 1–10, just 2 after Level 11) to unlock superpowers, bonus hearts, and extra tissues on the floor.</p>
+        </div>
+        <div class="pg-feat-card">
+          <span class="pg-feat-icon" aria-hidden="true">3️⃣</span>
+          <h3>Claim the #1 Crown</h3>
+          <p>Climb the Top 50 board, steal the King Sniper crown, and try explaining to your mom why your browser game sounds like <em>that</em>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="pg-section pg-faq">
+      <h2 id="homeFaqHeading" class="pg-section-title">Frequently Asked (Slightly Awkward) Questions</h2>
+      <div id="homeFaqList">
+      <details>
+        <summary>Wait… what actually IS Goon Shooter?</summary>
+        <p>Relax — it's an 18+ cartoon parody mosquito game made in Kerala. You're stuck in bed at 2 AM knocking out buzzing mosquitoes with suspicious timing, unhinged meme audio, and way too much confidence.</p>
+      </details>
+      <details>
+        <summary>Should I play this on full speaker next to my parents?</summary>
+        <p>Only if you want a very long, silent breakfast tomorrow morning. Wear headphones, or smash the Mute button the second you enter.</p>
+      </details>
+      <details>
+        <summary>Does it work smoothly with one hand on my phone?</summary>
+        <p>Yes — built specifically for one-handed mobile play AND laptop trackpads. It even supports Add to Home Screen, if you're brave enough to leave that icon where people can see it.</p>
+      </details>
+      <details>
+        <summary>Can my friends see my progress or steal my spot?</summary>
+        <p>Pick any nickname and password (or Link Google) to save your score, accuracy, stars, and Top-50 rank — and watch the group chat panic when your name overtakes theirs.</p>
+      </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="pg-footer">
+    <div class="pg-footer-inner">
+      <span>© Goon Shooter • 18+ Mature Parody • <a id="homeFooterIg" href="https://www.instagram.com/goon_shooter.in/?utm_source=ig_web_button_share_sheet" target="_blank" rel="noopener noreferrer">@goon_shooter.in</a> • <a href="mailto:goonshootersupport@gmail.com">Support</a></span>
+      <nav class="pg-footer-links" aria-label="Footer navigation">
+        <a href="/play">Play</a>
+        <a href="/leaderboard">Leaderboard</a>
+        <a href="/how-to-play">How to Play</a>
+        <a href="/login">Login</a>
+        <a href="/privacy">Privacy</a>
+        <a href="/terms">Terms</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script>
+    (async () => {
+      try {
+        const res = await fetch("/api/leaderboard?limit=3");
+        if (!res.ok) return;
+        const data = await res.json();
+        const rows = Array.isArray(data.leaderboard) ? data.leaderboard : [];
+        const titles = { 1: "King Sniper", 2: "Silver Swatter", 3: "Bronze Clapper" };
+        const icons = { 1: "👑", 2: "🥈", 3: "🥉" };
+        const el = document.getElementById("homePodium");
+        if (!el) return;
+        el.innerHTML = [1, 2, 3].map((r) => {
+          const p = rows[r - 1];
+          if (!p) {
+            return `<div class="pg-pod-item rank-${r}"><span class="pg-pod-name">${icons[r]} Open #${r} Spot</span><span class="pg-pod-meta">Play now to claim!</span></div>`;
+          }
+          const safe = String(p.username || "").replace(/[<>&"']/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&#39;" }[c]));
+          return `<div class="pg-pod-item rank-${r}"><span class="pg-pod-name">${icons[r]} ${safe}</span><span class="pg-pod-meta">${titles[r]} • ${Number(p.rating || 0).toLocaleString()} pts • Lvl ${p.highestLevel || 1}</span></div>`;
+        }).join("");
+      } catch (_) {}
+    })();
+
+    // Stealth 4-tap shortcut on the leading icon of #liveTopHeading (navigates to /admin-portal; auth still required!)
+    (() => {
+      const h = document.getElementById("liveTopHeading");
+      if (!h) return;
+      let taps = 0;
+      let last = 0;
+      h.addEventListener("pointerup", (ev) => {
+        const r = h.getBoundingClientRect();
+        if (ev.clientX - r.left > 56) {
+          taps = 0;
+          return;
+        }
+        window.getSelection?.()?.removeAllRanges?.();
+        const now = performance.now();
+        if (now - last > 1500) taps = 0;
+        last = now;
+        taps += 1;
+        if (taps >= 4) {
+          taps = 0;
+          location.href = "/admin-portal";
+        }
+      });
+    })();
+  </script>
+  <script src="/site-content-loader.js?v=10"></script>
 </body>
 </html>

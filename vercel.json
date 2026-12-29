@@ -4,8 +4,9 @@
   "trailingSlash": false,
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/app?__route=/api/$1" },
-    { "source": "/", "destination": "/home.html" },
-    { "source": "/play", "destination": "/index.html" },
+    { "source": "/home", "destination": "/index.html" },
+    { "source": "/home.html", "destination": "/index.html" },
+    { "source": "/play", "destination": "/play.html" },
     { "source": "/login", "destination": "/login.html" },
     { "source": "/leaderboard", "destination": "/leaderboard.html" },
     { "source": "/how-to-play", "destination": "/how-to-play.html" },

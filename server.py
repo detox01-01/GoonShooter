@@ -51,8 +51,10 @@ ADMIN_PENDING_TOTP = {}  # {"secret": str, "exp": float}
 LOCAL_ADMIN_SECRET = os.environ.get("ADMIN_SESSION_SECRET") or secrets.token_hex(32)
 
 CLEAN_HTML_ROUTES = {
-    "/": "/home.html",
-    "/play": "/index.html",
+    "/": "/index.html",
+    "/home": "/index.html",
+    "/home.html": "/index.html",
+    "/play": "/play.html",
     "/login": "/login.html",
     "/leaderboard": "/leaderboard.html",
     "/how-to-play": "/how-to-play.html",

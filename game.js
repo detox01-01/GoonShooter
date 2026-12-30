@@ -385,11 +385,12 @@
   let adminSessionActive = false;
 
   function isAdminPlayer() {
-    return Boolean(adminSessionActive);
+    return Boolean(adminSessionActive && currentPlayer && currentPlayer.role === "admin");
   }
 
   function setAdminSession(active) {
-    adminSessionActive = Boolean(active);
+    const allowed = Boolean(active && currentPlayer && currentPlayer.role === "admin");
+    adminSessionActive = allowed;
     if (adminSessionActive) {
       try {
         adminCheats.infinitePowers = sessionStorage.getItem(ADMIN_INF_POWERS_KEY) === "1";
@@ -5766,8 +5767,8 @@
     if (tissueTapCount >= 3) {
       tissueTapCount = 0;
       lastTissueTapMs = 0;
-      // Hardened: ONLY opens Admin Panel if verified via /admin-portal (`gs_admin` cookie)!
-      if (!adminSessionActive) return true;
+      // Hardened: ONLY opens Admin Panel if verified via /admin-portal (`gs_admin` cookie) AND signed in as admin!
+      if (!isAdminPlayer()) return true;
       if (running) stopGame();
       if (window.GoonAdmin?.openModal) {
         window.GoonAdmin.openModal();
@@ -5965,16 +5966,51 @@
     levelHits = 0;
     levelShots = 0;
     levelMissed = 0;
+    levelCompleted = false;
     score = 0;
     shotsFired = 0;
     mosquitoesMissed = 0;
+    consecutiveMisses = 0;
+    hitStreak = 0;
+    strikesLeft = 0;
+    strikesMax = 0;
+    decoyPending = false;
+    decoyTimer = 0;
+    powerCharges = { slow: 0, magnet: 0, flash: 0, zap: 1 };
+    armedPowers = { slow: false, magnet: false, flash: false, zap: false };
+    activeEncounterPowers = { slow: false, magnet: false, flash: false, zap: false };
+    isReplayMode = false;
+    replayReturnProgress = null;
+    pendingChoiceCount = 0;
+    choiceReason = "streak";
+    rewardPauseTimer = 0;
+    zapNextShot = false;
+    forceNextBoss = false;
+    foughtBossThisLevel = false;
     currentAttemptId = "";
     flyingTissues = [];
     floorTissues = [];
+    renderPowerChoicePicker?.();
   }
 
-  function setCurrentUser(user, { isNewUser = false } = {}) {
+  function setCurrentUser(user, { isNewUser = false, adminAuthenticated = undefined } = {}) {
     currentPlayer = user || null;
+    if (!currentPlayer || currentPlayer.role !== "admin") {
+      adminSessionActive = false;
+      resetAdminCheats(true);
+      window.GoonAdmin?.closeModal?.();
+    } else if (typeof adminAuthenticated === "boolean") {
+      adminSessionActive = adminAuthenticated;
+      if (adminSessionActive) {
+        try {
+          adminCheats.infinitePowers = sessionStorage.getItem(ADMIN_INF_POWERS_KEY) === "1";
+        } catch (_) {}
+        window.GoonAPI?.ensureAdminScript?.().catch(() => {});
+      } else {
+        resetAdminCheats(true);
+        window.GoonAdmin?.closeModal?.();
+      }
+    }
     if (currentPlayer) {
       if (playerNameText) playerNameText.textContent = currentPlayer.username;
       if (playerChip) playerChip.hidden = false;
@@ -6073,10 +6109,11 @@
       const data = window.GoonAPI?.request
         ? await window.GoonAPI.request("/api/auth/me", { method: "GET" })
         : await (await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" })).json();
-      setAdminSession(Boolean(data && data.adminAuthenticated));
-      setCurrentUser(data.user || null);
+      setCurrentUser(data.user || null, {
+        adminAuthenticated: Boolean(data && data.adminAuthenticated && data.user && data.user.role === "admin"),
+      });
     } catch (_) {
-      setCurrentUser(null);
+      setCurrentUser(null, { adminAuthenticated: false });
     }
   }
 
@@ -6564,6 +6601,8 @@
         if (window.GoonAPI?.request) await window.GoonAPI.request("/api/auth/logout", { method: "POST" });
         else await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
       } catch (_) {}
+      setAdminSession(false);
+      window.GoonAdmin?.closeModal?.();
       setCurrentUser(null);
     });
   }
@@ -7330,6 +7369,29 @@
       }
     }, 90000);
   }
+
+  // If admin session is locked/expired in another tab (e.g. /admin-portal), drop cheats immediately on focus.
+  let adminFocusCheckInFlight = false;
+  window.addEventListener("focus", async () => {
+    if (!adminSessionActive || adminFocusCheckInFlight) return;
+    adminFocusCheckInFlight = true;
+    try {
+      const data = window.GoonAPI?.request
+        ? await window.GoonAPI.request("/api/auth/me", { method: "GET" })
+        : await (await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" })).json();
+      const stillAdmin = Boolean(data && data.adminAuthenticated && data.user && data.user.role === "admin");
+      if (!stillAdmin) {
+        setAdminSession(false);
+        window.GoonAdmin?.closeModal?.();
+        if ((data?.user?.username || "") !== (currentPlayer?.username || "")) {
+          setCurrentUser(data?.user || null, { adminAuthenticated: false });
+        }
+      }
+    } catch (_) {}
+    finally {
+      adminFocusCheckInFlight = false;
+    }
+  });
 
   function getAdminCheatState() {
     if (!isAdminPlayer()) return {};

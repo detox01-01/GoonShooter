@@ -249,6 +249,9 @@
     } catch (_) {
       currentUser = null;
     }
+    if (!currentUser) {
+      window.GoonGame?.setAdminSession?.(false);
+    }
 
     renderAuthView();
     if (currentUser) {

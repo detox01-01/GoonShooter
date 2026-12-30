@@ -353,6 +353,19 @@ function buildAdminCookie(rawToken, req, maxAge = ADMIN_TTL_SEC) {
   return `${ADMIN_COOKIE_NAME}=${encodeURIComponent(rawToken)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${sec}`;
 }
 
+async function appendClearAdminCookieIfPresent(req, cookieList, reason) {
+  const list = Array.isArray(cookieList) ? cookieList : [cookieList];
+  const cookies = parseCookies(req.headers && req.headers.cookie);
+  if (cookies[ADMIN_COOKIE_NAME]) {
+    const adminSess = await getAdminSession(req).catch(() => null);
+    if (adminSess) {
+      await logAdminEvent("admin_logout", reason || "Locked admin session", req);
+    }
+    list.push(buildAdminCookie("", req, 0));
+  }
+  return list.length === 1 ? list[0] : list;
+}
+
 function getClientIp(req) {
   const fwd = String((req.headers && req.headers["x-forwarded-for"]) || "").split(",")[0].trim();
   const real = String((req.headers && req.headers["x-real-ip"]) || "").trim();
@@ -2057,7 +2070,7 @@ module.exports = async function handler(req, res) {
       const adminSess = await getAdminSession(req);
       return sendJson(res, 200, {
         user,
-        adminAuthenticated: Boolean(adminSess),
+        adminAuthenticated: Boolean(adminSess && user && user.role === "admin"),
       });
     }
 
@@ -2209,6 +2222,11 @@ module.exports = async function handler(req, res) {
 
       const face = await getUserFace(matched.username, matched);
       const token = signToken(buildPlayerSessionPayload(matched), getPlayerSecret());
+      const setCookies = await appendClearAdminCookieIfPresent(
+        req,
+        buildPlayerCookie(token, req),
+        "Locked admin session on player sign-in"
+      );
       return sendJson(
         res,
         200,
@@ -2232,7 +2250,7 @@ module.exports = async function handler(req, res) {
           created,
           usedDefaultPassword,
         },
-        { "Set-Cookie": buildPlayerCookie(token, req) }
+        { "Set-Cookie": setCookies }
       );
     }
 
@@ -2445,6 +2463,11 @@ module.exports = async function handler(req, res) {
       await indexGoogleAccount(matched);
       const face = await getUserFace(matched.username, matched);
       const token = signToken(buildPlayerSessionPayload(matched), getPlayerSecret());
+      const gSetCookies = await appendClearAdminCookieIfPresent(
+        req,
+        buildPlayerCookie(token, req),
+        "Locked admin session on Google player sign-in"
+      );
       return sendJson(
         res,
         200,
@@ -2469,7 +2492,7 @@ module.exports = async function handler(req, res) {
           created,
           linked,
         },
-        { "Set-Cookie": buildPlayerCookie(token, req) }
+        { "Set-Cookie": gSetCookies }
       );
     }
 
@@ -2537,7 +2560,12 @@ module.exports = async function handler(req, res) {
       if (rawToken && !rawToken.startsWith("v2.")) {
         await redisCmd("DEL", `${PREFIX_SESSION}${tokenHash(rawToken)}`).catch(() => {});
       }
-      return sendJson(res, 200, { ok: true }, { "Set-Cookie": buildPlayerCookie("", req, 0) });
+      const logoutCookies = await appendClearAdminCookieIfPresent(
+        req,
+        buildPlayerCookie("", req, 0),
+        "Locked admin session on /play logout"
+      );
+      return sendJson(res, 200, { ok: true }, { "Set-Cookie": logoutCookies });
     }
 
     if (route === "/api/auth/password" && method === "POST") {
@@ -2680,11 +2708,16 @@ module.exports = async function handler(req, res) {
       await unindexGoogleAccount(target);
       await revokeUsername(lower, target.accountId || "");
       await rebuildLeaderboardCache(false, true).catch(() => {});
+      const delCookies = await appendClearAdminCookieIfPresent(
+        req,
+        buildPlayerCookie("", req, 0),
+        "Locked admin session on account deletion"
+      );
       return sendJson(
         res,
         200,
         { ok: true, deleted: target.username },
-        { "Set-Cookie": buildPlayerCookie("", req, 0) }
+        { "Set-Cookie": delCookies }
       );
     }
 

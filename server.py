@@ -585,6 +585,15 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 "googleEmail": matched_user.get("googleEmail") or "",
             }
 
+    def _clear_admin_cookie_if_present(self, headers_list: list[tuple[str, str]], reason: str) -> list[tuple[str, str]]:
+        raw_cookie = self.headers.get("Cookie", "")
+        if raw_cookie and ADMIN_COOKIE_NAME in parse_cookie_header(raw_cookie):
+            if self._get_admin_session():
+                ip = self.client_address[0] if self.client_address else "local"
+                log_local_audit("admin_logout", reason, ip)
+            headers_list.append(("Set-Cookie", f"{ADMIN_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"))
+        return headers_list
+
     def _get_admin_session(self) -> dict | None:
         raw_cookie = self.headers.get("Cookie", "")
         if raw_cookie:
@@ -718,7 +727,13 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
         if path == "/api/auth/me":
             user = self._get_current_user()
             admin_sess = self._get_admin_session()
-            return self._send_json(200, {"user": user, "adminAuthenticated": bool(admin_sess)})
+            return self._send_json(
+                200,
+                {
+                    "user": user,
+                    "adminAuthenticated": bool(admin_sess and user and user.get("role") == "admin"),
+                },
+            )
 
         if path == "/api/auth/suggest-username":
             with LOCK:
@@ -1411,6 +1426,10 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 )
 
         cookie_hdr = self._issue_player_cookie(matched["username"])
+        extra_hdrs = self._clear_admin_cookie_if_present(
+            [("Set-Cookie", cookie_hdr)],
+            "Locked admin session on Google player sign-in",
+        )
         return self._send_json(
             200,
             {
@@ -1431,7 +1450,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 "created": created,
                 "linked": True,
             },
-            extra_headers=[("Set-Cookie", cookie_hdr)],
+            extra_headers=extra_hdrs,
         )
 
     def _handle_link_google(self):
@@ -1554,6 +1573,8 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 write_json_atomic(USERS_PATH, users_data)
                 created = True
             else:
+                if matched.get("role", "player") == "admin":
+                    return self._send_json(403, {"error": "Invalid nickname or password."})
                 if matched.get("googleSub") and matched.get("hasPassword") is False:
                     return self._send_json(
                         401,
@@ -1601,6 +1622,10 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             "progress": matched.get("progress"),
         }
         cookie_val = f"{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SEC}"
+        extra_hdrs = self._clear_admin_cookie_if_present(
+            [("Set-Cookie", cookie_val)],
+            "Locked admin session on player sign-in",
+        )
         return self._send_json(
             200,
             {
@@ -1608,7 +1633,7 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                 "created": created,
                 "usedDefaultPassword": used_default_password,
             },
-            extra_headers=[("Set-Cookie", cookie_val)],
+            extra_headers=extra_hdrs,
         )
 
     def _handle_save_avatar(self):
@@ -2762,7 +2787,11 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
                     write_json_atomic(SESSIONS_PATH, {"sessions": sessions})
 
         clear_cookie = f"{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
-        return self._send_json(200, {"ok": True}, extra_headers=[("Set-Cookie", clear_cookie)])
+        extra_hdrs = self._clear_admin_cookie_if_present(
+            [("Set-Cookie", clear_cookie)],
+            "Locked admin session on /play logout",
+        )
+        return self._send_json(200, {"ok": True}, extra_headers=extra_hdrs)
 
     def _handle_change_password(self):
         user = self._require_admin()
@@ -3146,7 +3175,11 @@ class GoonShooterHandler(SimpleHTTPRequestHandler):
             kept = {k: v for k, v in sessions.items() if v.get("username", "").casefold() != target_cf}
             write_json_atomic(SESSIONS_PATH, {"sessions": kept})
         clear_cookie = f"{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
-        return self._send_json(200, {"ok": True, "deleted": me["username"]}, extra_headers=[("Set-Cookie", clear_cookie)])
+        extra_hdrs = self._clear_admin_cookie_if_present(
+            [("Set-Cookie", clear_cookie)],
+            "Locked admin session on account deletion",
+        )
+        return self._send_json(200, {"ok": True, "deleted": me["username"]}, extra_headers=extra_hdrs)
 
     def _handle_face_delete(self):
         if not self._require_admin():

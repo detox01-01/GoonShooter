@@ -1150,7 +1150,7 @@
     if (adminScriptPromise) return adminScriptPromise;
     adminScriptPromise = new Promise((resolve, reject) => {
       const s = document.createElement("script");
-      s.src = "/admin.js?v=14";
+      s.src = "/admin.js?v=15";
       s.async = true;
       s.onload = () => resolve(window.GoonAdmin || null);
       s.onerror = () => {

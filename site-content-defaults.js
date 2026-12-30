@@ -6,7 +6,7 @@
 
 const DEFAULT_SITE_CONTENT = {
   home: {
-    heroBadge: "🔞 18+ Free Browser Game • Headphones Strongly Advised",
+    heroBadge: "🎧 Free Browser Arcade Game • Headphones Strongly Advised",
     heroTitle: "No Protection. No Mercy. Just Shoot Your Shots And Never Regret.",
     heroLead:
       "Some like it fast. Others take their time. Everyone wants a long streak. You planned an early night; three hours later, you're under the blanket, sweating, making noises, chasing your personal best. Mosquitoes drop. Tissues appear. Somebody's getting wiped out.",
@@ -56,7 +56,7 @@ const DEFAULT_SITE_CONTENT = {
     faqs: [
       {
         q: "Wait… what actually IS Goon Shooter?",
-        a: "Relax — it's an 18+ cartoon parody mosquito game made in Kerala. You're stuck in bed at 2 AM knocking out buzzing mosquitoes with suspicious timing, unhinged meme audio, and way too much confidence.",
+        a: "Relax — it's a cheeky cartoon parody mosquito game made in Kerala. You're stuck in bed at 2 AM knocking out buzzing mosquitoes with suspicious timing, unhinged meme audio, and way too much confidence.",
       },
       {
         q: "Should I play this on full speaker next to my parents?",

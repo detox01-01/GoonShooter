@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "in.goonshooter.app",
+      "sha256_cert_fingerprints": [
+        "CC:CE:F8:50:A6:FD:08:A3:D1:BA:33:8A:58:FE:28:21:F2:86:AB:24:94:7F:A1:35:50:2B:31:EC:8B:A4:56:A0"
+      ]
+    }
+  }
+]
